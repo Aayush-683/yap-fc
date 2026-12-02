@@ -1,0 +1,212 @@
+//! Local HTTP API (127.0.0.1) that lets an agent phone you.
+//!   POST /call_start {"text": "opening line"}   -> rings, speaks, returns the reply
+//!   POST /converse   {"text": "..."}            -> speaks, returns the reply
+//!   POST /say        {"text": "..."}            -> speaks, returns at once (a filler while the agent works)
+//!   POST /call_end   {"text": "closing line"}   -> speaks (optional) and hangs up
+//!   GET  /status
+//! Every request needs header `x-yapfc-token`. Replies are plain text:
+//! `User replied: "..."`, `[SILENCE]`, `[NO ANSWER]`, `[CALL ENDED]`.
+use crate::call::{Call, SipConfig, Speech};
+use anyhow::Result;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::Mutex;
+
+pub struct App {
+    pub cfg: std::sync::RwLock<SipConfig>, // the tray app edits it live
+    pub speech: Arc<Speech>,
+    token: String,
+    call: Mutex<Option<Call>>, // one phone line: one call at a time
+    gen: AtomicU64,            // bumped by every request, so a pending filler knows it was overtaken
+}
+
+impl App {
+    pub fn new(cfg: SipConfig, speech: Arc<Speech>, token: String) -> Arc<Self> {
+        Arc::new(Self { cfg: std::sync::RwLock::new(cfg), speech, token, call: Mutex::new(None), gen: AtomicU64::new(0) })
+    }
+
+    /// The app's "test call": speak, hear one reply, say goodbye and hang up.
+    pub async fn test_call(self: &Arc<Self>, text: &str) -> String {
+        let heard = run_start(self, text).await;
+        run_end(self, "Great, the test worked. Talk to you later!").await;
+        heard
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct Req {
+    #[serde(default)]
+    text: String,
+}
+
+fn authed(app: &App, h: &HeaderMap) -> Result<(), (StatusCode, String)> {
+    match h.get("x-yapfc-token").and_then(|v| v.to_str().ok()) {
+        Some(t) if t == app.token => Ok(()),
+        _ => Err((StatusCode::UNAUTHORIZED, "bad token".into())),
+    }
+}
+
+type Res = Result<String, (StatusCode, String)>;
+
+fn reply(user: Option<String>, ended: bool) -> String {
+    match (user, ended) {
+        (Some(t), true) => format!("User replied: \"{t}\" then the call ENDED."),
+        (Some(t), false) => format!("User replied: \"{t}\""),
+        (None, true) => "[CALL ENDED]".into(),
+        (None, false) => "[SILENCE] user said nothing; you may prompt again.".into(),
+    }
+}
+
+async fn turn(call: &mut Call, text: &str) -> String {
+    if call.is_ended() {
+        return "[CALL ENDED]".into();
+    }
+    if let Err(e) = call.say(text).await {
+        return format!("[ERROR] {e}");
+    }
+    if call.is_ended() {
+        return "[CALL ENDED]".into();
+    }
+    let cut = call.interrupted;
+    let gap = std::mem::take(&mut call.spoke_in_gap);
+    match call.listen().await {
+        Ok(u) => {
+            let r = reply(u, call.is_ended());
+            let mut pre = String::new();
+            if gap {
+                pre.push_str("[user was speaking while you were thinking; their words below may answer an earlier turn] ");
+            }
+            if cut {
+                pre.push_str("[user talked over you, your last message was cut off] ");
+            }
+            format!("{pre}{r}")
+        }
+        Err(e) => format!("[ERROR] {e}"),
+    }
+}
+
+/// While the agent thinks, say a short filler so the line is never silent: after 2 s, again after 7 s.
+/// Skipped when another request arrives first (the real answer). `YAPFC_FILLER=0` turns it off.
+fn arm_filler(app: Arc<App>) {
+    if std::env::var("YAPFC_FILLER").as_deref() == Ok("0") {
+        return;
+    }
+    let g = app.gen.load(SeqCst);
+    tokio::spawn(async move {
+        const FIRST: [&str; 3] = ["Hmm, one sec.", "Okay, let me think.", "Right, give me a moment."];
+        const LATER: [&str; 3] = ["Still on it.", "Bear with me, almost there.", "Just a little longer."];
+        for (wait, lines) in [(2u64, FIRST), (5u64, LATER)] {
+            tokio::time::sleep(Duration::from_secs(wait)).await;
+            if app.gen.load(SeqCst) != g {
+                return;
+            }
+            let mut slot = app.call.lock().await;
+            if app.gen.load(SeqCst) != g {
+                return;
+            }
+            let Some(call) = slot.as_mut() else { return };
+            if call.is_ended() {
+                return;
+            }
+            let _ = call.say(lines[rand::random::<u8>() as usize % 3]).await;
+        }
+    });
+}
+
+async fn run_start(app: &Arc<App>, text: &str) -> String {
+    app.gen.fetch_add(1, SeqCst);
+    let mut slot = app.call.lock().await;
+    if let Some(old) = slot.take() {
+        old.hangup().await;
+    }
+    let cfg = app.cfg.read().unwrap().clone();
+    let mut call = match Call::dial(&cfg, app.speech.clone()).await {
+        Ok(c) => c,
+        Err(e) => return format!("[NO ANSWER] {e}. Do not retry immediately."),
+    };
+    let out = turn(&mut call, text).await;
+    if call.is_ended() {
+        call.hangup().await;
+    } else {
+        *slot = Some(call);
+        arm_filler(app.clone());
+    }
+    out
+}
+
+async fn call_start(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>) -> Res {
+    authed(&app, &h)?;
+    Ok(run_start(&app, &r.text).await)
+}
+
+async fn converse(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>) -> Res {
+    authed(&app, &h)?;
+    app.gen.fetch_add(1, SeqCst);
+    let mut slot = app.call.lock().await;
+    let Some(call) = slot.as_mut() else { return Ok("[NO ACTIVE CALL] call call_start first".into()) };
+    let out = turn(call, &r.text).await;
+    if call.is_ended() {
+        slot.take().unwrap().hangup().await;
+    } else {
+        arm_filler(app.clone());
+    }
+    Ok(out)
+}
+
+/// Speak without listening: returns as soon as the line is played, so the agent can keep working.
+async fn say_only(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>) -> Res {
+    authed(&app, &h)?;
+    app.gen.fetch_add(1, SeqCst);
+    let mut slot = app.call.lock().await;
+    let Some(call) = slot.as_mut() else { return Ok("[NO ACTIVE CALL]".into()) };
+    if call.is_ended() {
+        slot.take().unwrap().hangup().await;
+        return Ok("[CALL ENDED]".into());
+    }
+    Ok(match call.say(&r.text).await {
+        Ok(()) => "[SPOKEN] keep working, then use converse with the answer.".into(),
+        Err(e) => format!("[ERROR] {e}"),
+    })
+}
+
+async fn run_end(app: &App, text: &str) -> String {
+    app.gen.fetch_add(1, SeqCst);
+    let mut slot = app.call.lock().await;
+    let Some(mut call) = slot.take() else { return "[NO ACTIVE CALL]".into() };
+    if !text.is_empty() && !call.is_ended() {
+        let _ = call.say(text).await;
+    }
+    call.hangup().await;
+    "call ended".into()
+}
+
+async fn call_end(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>) -> Res {
+    authed(&app, &h)?;
+    Ok(run_end(&app, &r.text).await)
+}
+
+async fn status(State(app): State<Arc<App>>, h: HeaderMap) -> Res {
+    authed(&app, &h)?;
+    let slot = app.call.lock().await;
+    Ok(if slot.is_some() { "call active".into() } else { "idle".into() })
+}
+
+pub async fn serve(app: Arc<App>, port: &str) -> Result<()> {
+    let router = Router::new()
+        .route("/call_start", post(call_start))
+        .route("/converse", post(converse))
+        .route("/say", post(say_only))
+        .route("/call_end", post(call_end))
+        .route("/status", get(status))
+        .with_state(app);
+    let l = tokio::net::TcpListener::bind(format!("127.0.0.1:{port}")).await?;
+    tracing::info!("yap-fc daemon on 127.0.0.1:{port}");
+    axum::serve(l, router).await?;
+    Ok(())
+}
