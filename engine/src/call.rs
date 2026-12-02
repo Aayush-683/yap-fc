@@ -1,0 +1,542 @@
+//! One phone call: SIP (rsipstack) + SDES-SRTP media (rustrtc) + half-duplex turn taking.
+use crate::speech::{f32_to_ulaw, new_vad, resample, ulaw_to_f32, Models, Stt, Tts, Upsampler};
+use anyhow::{anyhow, Result};
+use bytes::Bytes;
+use rsipstack::dialog::authenticate::Credential;
+use rsipstack::dialog::invite_dialog::InviteDialog;
+use rsipstack::dialog::dialog::DialogState;
+use rsipstack::dialog::dialog_layer::DialogLayer;
+use rsipstack::dialog::invitation::InviteOption;
+use rsipstack::sip as rsip;
+use rsipstack::sip::prelude::HeadersExt;
+use rsipstack::transaction::TransactionReceiver;
+use rsipstack::transport::{udp::UdpConnection, TransportLayer};
+use rsipstack::EndpointBuilder;
+use rustrtc::config::{AudioCapability, Keying, MediaCapabilities};
+use rustrtc::media::{sample_track, AudioFrame, MediaKind, MediaSample, MediaStreamTrack};
+use rustrtc::{PeerConnection, RtcConfiguration, RtpCodecParameters, SdpType, SessionDescription};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc::UnboundedReceiver;
+use tokio_util::sync::CancellationToken;
+use tracing::{info, warn};
+
+const RATE: u32 = 8000;
+const FRAME: usize = 160; // 20 ms
+const TAIL_MUTE: Duration = Duration::from_millis(300);
+const WAIT_FOR_SPEECH: Duration = Duration::from_secs(20);
+const MAX_LISTEN: Duration = Duration::from_secs(90);
+
+const BARGE_WINDOWS: u32 = 12; // 12 x 32 ms of speech over our own voice = barge-in
+const BARGE_HIST: usize = 20; // keep ~640 ms so the start of their sentence is not lost
+const BARGE_MIN_RMS: f32 = 0.008;
+
+/// Detects the user talking while we are speaking.
+struct Barge {
+    vad: sherpa_onnx::VoiceActivityDetector,
+    up: Upsampler,
+    buf: Vec<f32>,
+    hist: VecDeque<Vec<f32>>,
+    run: u32,
+}
+
+impl Barge {
+    fn new(m: &Models) -> Result<Self> {
+        Ok(Self { vad: new_vad(m)?, up: Upsampler::default(), buf: Vec::new(), hist: VecDeque::new(), run: 0 })
+    }
+}
+
+#[derive(Clone)]
+pub struct SipConfig {
+    pub user: String,
+    pub pass: String,
+    pub domain: String,
+    /// Address to dial; defaults to the account's own address (rings the phone logged into it).
+    pub callee: Option<String>,
+    pub display_name: String,
+}
+
+pub struct Speech {
+    pub stt: Mutex<Stt>,
+    pub tts: Mutex<Tts>,
+    pub models: Models,
+}
+
+pub struct Call {
+    pc: PeerConnection,
+    dialog: InviteDialog,
+    token: CancellationToken,
+    out: Arc<Mutex<VecDeque<Vec<u8>>>>,
+    muted: Arc<AtomicBool>,
+    ended: Arc<AtomicBool>,
+    inbound: UnboundedReceiver<Vec<u8>>,
+    speech: Arc<Speech>,
+    /// True when the last `say` was cut off by the user talking over it.
+    pub interrupted: bool,
+    /// True when the user spoke while nobody was listening (the agent was thinking); that audio is in `carry`.
+    pub spoke_in_gap: bool,
+    /// 16 kHz audio of what the user said while interrupting; `listen` starts from it.
+    carry: Vec<f32>,
+    _timers: crate::perf::FastTimers, // 1 ms timers for the 20 ms audio pacing, released on drop
+}
+
+impl Call {
+    /// Dials and returns once the phone answers.
+    pub async fn dial(cfg: &SipConfig, speech: Arc<Speech>) -> Result<Call> {
+        // the interface the OS routes to the internet (skips VMware/Hyper-V adapters)
+        let local_ip = {
+            let s = std::net::UdpSocket::bind("0.0.0.0:0")?;
+            s.connect("8.8.8.8:53")?;
+            s.local_addr()?.ip()
+        };
+        let token = CancellationToken::new();
+        let tl = TransportLayer::new(token.clone());
+        let conn =
+            UdpConnection::create_connection(format!("{local_ip}:0").parse()?, None, Some(token.child_token())).await?;
+        tl.add_transport(conn.into());
+        let endpoint = EndpointBuilder::new().with_cancel_token(token.clone()).with_transport_layer(tl).build();
+        let incoming = endpoint.incoming_transactions()?;
+        let dl = Arc::new(DialogLayer::new(endpoint.inner.clone()));
+        let (state_tx, mut state_rx) = dl.new_dialog_state_channel();
+        let sip_addr = endpoint.get_addrs().first().ok_or(anyhow!("no sip addr"))?.clone();
+        tokio::spawn(async move { endpoint.serve().await });
+        tokio::spawn(serve_incoming(dl.clone(), incoming));
+
+        let ended = Arc::new(AtomicBool::new(false));
+        let ended2 = ended.clone();
+        tokio::spawn(async move {
+            while let Some(s) = state_rx.recv().await {
+                if matches!(s, DialogState::Terminated(..)) {
+                    ended2.store(true, SeqCst);
+                }
+            }
+        });
+
+        let mut rtc = RtcConfiguration::sip();
+        rtc.keying = Keying::Sdes; // Linphone iOS requires SRTP
+        rtc.bind_ips = vec![local_ip];
+        let mut caps = MediaCapabilities::default();
+        caps.audio = vec![AudioCapability {
+            payload_type: 0,
+            codec_name: "PCMU".into(),
+            clock_rate: RATE,
+            channels: 1,
+            ..Default::default()
+        }];
+        rtc.media_capabilities = Some(caps);
+        let pc = PeerConnection::new(rtc);
+        let (source, track, _) = sample_track(MediaKind::Audio, 64);
+        pc.add_track(
+            track,
+            RtpCodecParameters { payload_type: 0, name: "PCMU".into(), clock_rate: RATE, channels: 1 },
+        )?;
+        let offer = pc.create_offer().await?;
+        pc.set_local_description(offer)?;
+        pc.wait_for_gathering_complete().await;
+        let offer_sdp = pc.local_description().ok_or(anyhow!("no local sdp"))?.to_sdp_string();
+
+        let own = format!("sip:{}@{}", cfg.user, cfg.domain);
+        let callee = cfg.callee.clone().unwrap_or_else(|| own.clone());
+        let contact = rsip::Uri {
+            scheme: Some(rsip::Scheme::Sip),
+            auth: Some(rsip::Auth { user: cfg.user.clone(), password: None }),
+            host_with_port: sip_addr.addr.into(),
+            params: vec![],
+            headers: vec![],
+        };
+        let opt = InviteOption {
+            callee: callee.try_into()?,
+            caller: own.try_into()?,
+            caller_display_name: Some(cfg.display_name.clone()),
+            contact,
+            credential: Some(Credential {
+                username: cfg.user.clone(),
+                password: cfg.pass.clone(),
+                realm: None,
+                auth_username: None,
+            }),
+            offer: Some(offer_sdp.into_bytes()),
+            ..Default::default()
+        };
+        let (dialog, resp) = tokio::time::timeout(Duration::from_secs(60), dl.do_invite(opt, state_tx))
+            .await
+            .map_err(|_| {
+                token.cancel();
+                anyhow!("no answer")
+            })??;
+        let resp = resp.ok_or_else(|| {
+            token.cancel();
+            anyhow!("no response")
+        })?;
+        if resp.status_code != rsip::StatusCode::OK {
+            token.cancel();
+            return Err(anyhow!("call rejected: {}", resp.status_code));
+        }
+        let answer = String::from_utf8_lossy(resp.body()).to_string();
+        pc.set_remote_description(SessionDescription::parse(SdpType::Answer, &answer)?).await?;
+
+        // outbound: one frame per 20 ms from the queue, µ-law silence when empty (keeps RTP alive)
+        let out: Arc<Mutex<VecDeque<Vec<u8>>>> = Default::default();
+        let (out2, tok2) = (out.clone(), token.clone());
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_millis(20));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut ts: u32 = 0;
+            loop {
+                tokio::select! { _ = tick.tick() => {}, _ = tok2.cancelled() => break }
+                let data = out2.lock().unwrap().pop_front().unwrap_or_else(|| vec![0xFF; FRAME]);
+                let f = AudioFrame { rtp_timestamp: ts, clock_rate: RATE, data: Bytes::from(data), ..Default::default() };
+                if source.send_audio(f).is_err() {
+                    break;
+                }
+                ts = ts.wrapping_add(FRAME as u32);
+            }
+        });
+
+        // inbound: forward frames unless we are talking (half-duplex, avoids hearing ourselves)
+        let rx_track = pc
+            .get_transceivers()
+            .into_iter()
+            .find(|t| t.kind() == rustrtc::MediaKind::Audio)
+            .and_then(|t| t.receiver())
+            .ok_or(anyhow!("no receiver"))?
+            .track();
+        let (tx, inbound) = tokio::sync::mpsc::unbounded_channel();
+        let muted = Arc::new(AtomicBool::new(false));
+        let (muted2, ended3, tok3) = (muted.clone(), ended.clone(), token.clone());
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    r = rx_track.recv() => match r {
+                        Ok(MediaSample::Audio(f)) => {
+                            if !muted2.load(SeqCst) && tx.send(f.data.to_vec()).is_err() { break; }
+                        }
+                        Ok(_) => {}
+                        Err(_) => { ended3.store(true, SeqCst); break; }
+                    },
+                    _ = tok3.cancelled() => break,
+                }
+            }
+        });
+
+        let call = Call { pc, dialog, token, out, muted, ended, inbound, speech, interrupted: false, spoke_in_gap: false, carry: Vec::new(), _timers: crate::perf::fast_timers() };
+        tokio::time::sleep(Duration::from_millis(400)).await; // let the audio path settle
+        Ok(call)
+    }
+
+    pub fn is_ended(&self) -> bool {
+        self.ended.load(SeqCst)
+    }
+
+    /// Feeds mic frames to the barge-in detector; true once the user has talked over us for
+    /// ~0.4 s. Then the unplayed audio is dropped and what they said so far goes to `carry`.
+    fn poll_barge(&mut self, b: &mut Barge) -> bool {
+        while let Ok(frame) = self.inbound.try_recv() {
+            b.buf.extend(b.up.push(&ulaw_to_f32(&frame)));
+            while b.buf.len() >= 512 {
+                let w: Vec<f32> = b.buf.drain(..512).collect();
+                b.vad.accept_waveform(&w);
+                while b.vad.front().is_some() {
+                    b.vad.pop();
+                }
+                let rms = (w.iter().map(|v| v * v).sum::<f32>() / 512.0).sqrt();
+                b.hist.push_back(w);
+                if b.hist.len() > BARGE_HIST {
+                    b.hist.pop_front();
+                }
+                // energy gate: echo of our own voice that the phone's AEC missed is faint
+                b.run = if b.vad.detected() && rms > BARGE_MIN_RMS { b.run + 1 } else { 0 };
+                if b.run >= BARGE_WINDOWS {
+                    let heard: Vec<f32> = b.hist.iter().flatten().copied().chain(b.buf.drain(..)).collect();
+                    self.carry.extend(heard); // after anything already kept from the gap
+                    self.out.lock().unwrap().clear();
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Audio that arrived while nobody was listening (the agent was thinking between turns).
+    /// If it holds speech it is kept for the next `listen` instead of being thrown away.
+    fn stash_gap(&mut self) -> Result<()> {
+        let mut up = Upsampler::default();
+        let mut audio: Vec<f32> = Vec::new();
+        while let Ok(frame) = self.inbound.try_recv() {
+            audio.extend(up.push(&ulaw_to_f32(&frame)));
+        }
+        if audio.len() < 512 * BARGE_WINDOWS as usize {
+            return Ok(());
+        }
+        let vad = new_vad(&self.speech.models)?;
+        let mut run = 0u32;
+        let mut spoke = false;
+        for w in audio.chunks_exact(512) {
+            vad.accept_waveform(w);
+            while vad.front().is_some() {
+                vad.pop();
+            }
+            let rms = (w.iter().map(|v| v * v).sum::<f32>() / 512.0).sqrt();
+            run = if vad.detected() && rms > BARGE_MIN_RMS { run + 1 } else { 0 };
+            spoke |= run >= BARGE_WINDOWS;
+        }
+        if spoke {
+            let keep = 16_000 * 45; // the last 45 s
+            let from = audio.len().saturating_sub(keep);
+            self.carry.extend_from_slice(&audio[from..]);
+            self.spoke_in_gap = true;
+            info!("kept {:.1}s of speech from while we were thinking", audio.len() as f32 / 16_000.0);
+        }
+        Ok(())
+    }
+
+    /// Speaks `text` (blocking until it has been played). The user can talk over it
+    /// (barge-in, `self.interrupted`); `YAPFC_BARGE_IN=0` mutes the mic instead (half-duplex).
+    pub async fn say(&mut self, text: &str) -> Result<()> {
+        let mut barge = if std::env::var("YAPFC_BARGE_IN").as_deref() == Ok("0") { None } else { Some(Barge::new(&self.speech.models)?) };
+        self.muted.store(barge.is_none(), SeqCst);
+        self.interrupted = false;
+        self.stash_gap()?;
+        let t0 = Instant::now();
+        // synthesize sentence by sentence: the first one starts playing while the rest renders
+        'sent: for sentence in split_sentences(text) {
+            if self.is_ended() {
+                break;
+            }
+            let sp = self.speech.clone();
+            let mut synth = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
+                let (s, rate) = sp.tts.lock().unwrap().speak(&sentence)?;
+                // soft (default): detour via 6 kHz rolls off the harsh highs; YAPFC_SOFT=0 disables
+                let s8 = if std::env::var("YAPFC_SOFT").as_deref() == Ok("0") {
+                    resample(&s, rate, RATE)
+                } else {
+                    resample(&resample(&s, rate, 6000), 6000, RATE)
+                };
+                Ok(f32_to_ulaw(&s8))
+            });
+            let ulaw = loop {
+                tokio::select! {
+                    r = &mut synth => break r??,
+                    _ = tokio::time::sleep(Duration::from_millis(20)) => {
+                        if let Some(b) = barge.as_mut() {
+                            if self.poll_barge(b) {
+                                self.interrupted = true;
+                                break 'sent;
+                            }
+                        }
+                    }
+                }
+            };
+            info!("tts {:?} since say started: {:.1}s of audio", t0.elapsed(), ulaw.len() as f32 / RATE as f32);
+            let mut q = self.out.lock().unwrap();
+            for c in ulaw.chunks(FRAME) {
+                let mut f = c.to_vec();
+                f.resize(FRAME, 0xFF);
+                q.push_back(f);
+            }
+        }
+        while !self.interrupted && !self.out.lock().unwrap().is_empty() && !self.is_ended() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            if let Some(b) = barge.as_mut() {
+                self.interrupted = self.poll_barge(b);
+            }
+        }
+        if self.interrupted {
+            info!("barge-in: user talked over us");
+            self.muted.store(false, SeqCst);
+            return Ok(());
+        }
+        tokio::time::sleep(TAIL_MUTE).await;
+        while self.inbound.try_recv().is_ok() {} // drop anything captured while talking
+        self.muted.store(false, SeqCst);
+        Ok(())
+    }
+
+    /// Listens for one turn. `Ok(None)` = silence.
+    pub async fn listen(&mut self) -> Result<Option<String>> {
+        let vad = new_vad(&self.speech.models)?;
+        let mut up = Upsampler::default();
+        let mut buf: Vec<f32> = std::mem::take(&mut self.carry); // what they said while interrupting
+        let (start, mut speech_seen) = (Instant::now(), None::<Instant>);
+        let mut samples: Vec<f32> = Vec::new();
+        // the VAD closes a segment after 0.6 s of silence; we then wait a little longer, in case they
+        // were only thinking. Long explanations get more patience than a one-word answer.
+        let mut quiet_since: Option<Instant> = None;
+        'outer: loop {
+            if self.is_ended() || start.elapsed() > MAX_LISTEN {
+                break;
+            }
+            if speech_seen.is_none() && start.elapsed() > WAIT_FOR_SPEECH {
+                break;
+            }
+            let frame = match tokio::time::timeout(Duration::from_millis(500), self.inbound.recv()).await {
+                Ok(Some(f)) => f,
+                Ok(None) => break,
+                Err(_) => continue,
+            };
+            buf.extend(up.push(&ulaw_to_f32(&frame)));
+            while buf.len() >= 512 {
+                let w: Vec<f32> = buf.drain(..512).collect();
+                vad.accept_waveform(&w);
+                if vad.detected() && speech_seen.is_none() {
+                    speech_seen = Some(Instant::now());
+                }
+                if let Some(seg) = vad.front() {
+                    samples.extend_from_slice(seg.samples());
+                    vad.pop();
+                    while let Some(seg) = vad.front() {
+                        samples.extend_from_slice(seg.samples());
+                        vad.pop();
+                    }
+                    quiet_since = Some(Instant::now());
+                } else if vad.detected() {
+                    quiet_since = None; // they started again: keep listening
+                }
+            }
+            if let Some(q) = quiet_since {
+                let secs = samples.len() as f32 / 16_000.0;
+                let patience = Duration::from_millis((250.0 + 120.0 * secs).clamp(250.0, 1400.0) as u64);
+                if q.elapsed() >= patience {
+                    break 'outer;
+                }
+            }
+        }
+        vad.flush();
+        while let Some(seg) = vad.front() {
+            samples.extend_from_slice(seg.samples());
+            vad.pop();
+        }
+        if samples.is_empty() {
+            return Ok(None);
+        }
+        let sp = self.speech.clone();
+        let t = Instant::now();
+        let text = tokio::task::spawn_blocking(move || sp.stt.lock().unwrap().transcribe(&samples)).await?;
+        info!("stt {:?} -> {:?}", t.elapsed(), text);
+        Ok(if text.is_empty() { None } else { Some(text) })
+    }
+
+    pub async fn hangup(self) {
+        if !self.is_ended() {
+            if let Err(e) = self.dialog.bye().await {
+                warn!("bye: {e}");
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        self.pc.close();
+        self.token.cancel();
+    }
+}
+
+async fn serve_incoming(dl: Arc<DialogLayer>, mut incoming: TransactionReceiver) {
+    while let Some(mut tx) = incoming.recv().await {
+        let in_dialog = tx.original.to_header().ok().and_then(|h| h.tag().ok().flatten()).is_some();
+        if in_dialog {
+            if let Some(mut d) = dl.match_dialog(&tx) {
+                tokio::spawn(async move { d.handle(&mut tx).await });
+                continue;
+            }
+            tx.reply(rsip::StatusCode::CallTransactionDoesNotExist).await.ok();
+        } else {
+            tx.reply(rsip::StatusCode::BusyHere).await.ok();
+        }
+    }
+}
+
+/// Splits after `. ! ?` followed by whitespace; never returns an empty list for non-empty text.
+fn split_sentences(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        cur.push(c);
+        let end = chars.peek().map_or(true, |n| n.is_whitespace());
+        // long sentences also break at commas (>= 6 words in), so the first audio starts sooner
+        if end && (matches!(c, '.' | '!' | '?') || (c == ',' && cur.split_whitespace().count() >= 6)) {
+            out.push(std::mem::take(&mut cur));
+        }
+    }
+    out.push(cur);
+    out.retain(|s| s.chars().any(|c| c.is_alphanumeric()));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_sentences;
+    #[test]
+    fn splits_and_keeps_text() {
+        assert_eq!(split_sentences("Hi there. Done? Yes!"), ["Hi there.", " Done?", " Yes!"]);
+        assert_eq!(split_sentences("version 1.2 is out"), ["version 1.2 is out"]);
+        assert!(split_sentences("...").is_empty());
+        assert_eq!(split_sentences("Well, sure. One two three four five six, then seven"), ["Well, sure.", " One two three four five six,", " then seven"]);
+    }
+}
+
+/// Checks the SIP credentials with a REGISTER (no call, nothing rings), then unregisters
+/// so a stale contact for this PC never receives calls meant for the phone.
+pub async fn verify_account(cfg: &SipConfig) -> Result<()> {
+    use rsipstack::dialog::registration::Registration;
+    let local_ip = {
+        let s = std::net::UdpSocket::bind("0.0.0.0:0")?;
+        s.connect("8.8.8.8:53")?;
+        s.local_addr()?.ip()
+    };
+    let token = CancellationToken::new();
+    let tl = TransportLayer::new(token.clone());
+    let conn = UdpConnection::create_connection(format!("{local_ip}:0").parse()?, None, Some(token.child_token())).await?;
+    tl.add_transport(conn.into());
+    let endpoint = EndpointBuilder::new().with_cancel_token(token.clone()).with_transport_layer(tl).build();
+    let inner = endpoint.inner.clone();
+    tokio::spawn(async move { endpoint.serve().await });
+    let cred = Credential { username: cfg.user.clone(), password: cfg.pass.clone(), realm: None, auth_username: None };
+    let mut reg = Registration::new(inner, Some(cred));
+    let server: rsip::Uri = format!("sip:{}", cfg.domain).try_into()?;
+    let res = tokio::time::timeout(Duration::from_secs(12), reg.register(server.clone(), Some(60))).await;
+    let out = match res {
+        Err(_) => Err(anyhow!("no answer from {}, check the domain and your internet", cfg.domain)),
+        Ok(Err(e)) => Err(anyhow!("could not reach {}: {e}", cfg.domain)),
+        Ok(Ok(r)) if r.status_code == rsip::StatusCode::OK => {
+            let _ = tokio::time::timeout(Duration::from_secs(5), reg.register(server, Some(0))).await;
+            Ok(())
+        }
+        Ok(Ok(r)) => match r.status_code.code() {
+            401 | 403 | 407 => Err(anyhow!("wrong username or password")),
+            c => Err(anyhow!("the server answered {c}")),
+        },
+    };
+    token.cancel();
+    out
+}
+
+/// A voice sample as an 8 kHz mono WAV, run through the same soft + u-law path as a real call.
+pub fn preview_wav(sp: &Speech, text: &str, sid: i32, soft: bool) -> Result<Vec<u8>> {
+    let (s, rate) = sp.tts.lock().unwrap().speak_as(text, sid)?;
+    let s8 = if soft { resample(&resample(&s, rate, 6000), 6000, RATE) } else { resample(&s, rate, RATE) };
+    let pcm: Vec<u8> = f32_to_ulaw(&s8).into_iter().flat_map(|u| crate::codec::ulaw_to_linear(u).to_le_bytes()).collect();
+    let mut w = Vec::with_capacity(44 + pcm.len());
+    w.extend_from_slice(b"RIFF");
+    w.extend_from_slice(&(36 + pcm.len() as u32).to_le_bytes());
+    w.extend_from_slice(b"WAVEfmt ");
+    w.extend_from_slice(&16u32.to_le_bytes());
+    w.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    w.extend_from_slice(&1u16.to_le_bytes()); // mono
+    w.extend_from_slice(&RATE.to_le_bytes());
+    w.extend_from_slice(&(RATE * 2).to_le_bytes());
+    w.extend_from_slice(&2u16.to_le_bytes());
+    w.extend_from_slice(&16u16.to_le_bytes());
+    w.extend_from_slice(b"data");
+    w.extend_from_slice(&(pcm.len() as u32).to_le_bytes());
+    w.extend_from_slice(&pcm);
+    Ok(w)
+}
+
+pub fn load_speech(models_dir: &str) -> Result<Arc<Speech>> {
+    let models = Models::new(models_dir);
+    let (stt, tts) = (Stt::new(&models)?, Tts::new(&models)?);
+    // warm-up: the first inference of each model is several times slower (graph setup)
+    let _ = tts.speak("Hello there, this is a warm up sentence.");
+    Ok(Arc::new(Speech { stt: Mutex::new(stt), tts: Mutex::new(tts), models }))
+}
