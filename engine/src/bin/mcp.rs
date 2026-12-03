@@ -1,0 +1,115 @@
+//! yap-fc MCP server (stdio). Thin wrapper: forwards tool calls to the local daemon.
+//! Register:  claude mcp add yap-fc --scope user -- <path>\mcp.exe
+use serde_json::{json, Value};
+use std::io::{BufRead, Write};
+use std::time::Duration;
+
+const SPEECH_RULES: &str = "Your text is read aloud by a speech engine on a live phone call. \
+Keep it to 1-2 short, plain spoken sentences. Never read code, file paths, UUIDs, JSON, stack traces or \
+long numbers aloud: summarise them instead. Write unusual words (tool and command names, acronyms, product \
+or people names) the way they SOUND, e.g. \"cube control\" not \"kubectl\", \"post gress\" not \"Postgres\", \
+\"S Q L\" not \"SQL\". If you are unsure how something is pronounced, describe it instead of naming it. \
+Replies: User replied: \"...\" | [SILENCE] (they said nothing, you may prompt again) | [NO ANSWER] (they did \
+not pick up, do not retry immediately) | [CALL ENDED] (they hung up). A \"[user talked over you ...]\" prefix \
+means they interrupted: answer what they said, do not repeat yourself. \
+WHEN YOU MUST LOOK SOMETHING UP OR THINK HARD: plain replies need no filler, just answer with converse. But if you must dig (a file, git, a command, real thought), your FIRST action, before any other tool call or long thinking, is the `say` tool with a short filler such as \"let me look into that\", \"one sec, checking\" or \"hmm, good question\". `say` returns instantly and does not wait for a reply, so call it in the same turn as the lookup. Do the lookup in the BACKGROUND: a quick one (git branch, git status, one file) as a Bash command with run_in_background; real digging as a read-only background agent on the cheapest model (Haiku, e.g. the `search` agent), never the main thread. If it takes over ten seconds, `say` \"still on it\". When you have the answer, deliver it with converse in one or two sentences. Do edits, commits and anything risky after the call or only on their explicit say-so, never silently mid-call. Do notes and side work after hanging up.";
+
+/// Sent in the MCP handshake, so every session that has this server knows when to call without being asked.
+const INSTRUCTIONS: &str = "yap-fc lets you phone the user. Use it on your own initiative, nobody has to ask. Call when a long task (about ten minutes or more, or anything run as a background job) has finished and the user may be away: say it is done and ask what is next, for example whether to open a pull request, or to commit and push if the branch is not production. Call when you are blocked or need a decision only the user can make. Do not call for quick answers, progress updates, or while the user is actively chatting with you. One call per finished task. The user is often in an office: keep calls to one or two short sentences in a relaxed tone, and never say project, client, repository or secret names aloud, say the task or the build instead. After [NO ANSWER] do not retry; leave a text update and wait.";
+
+fn tools() -> Value {
+    let text = |d: &str| json!({"type": "object", "properties": {"text": {"type": "string", "description": d}}, "required": ["text"]});
+    json!([
+        {
+            "name": "call_start",
+            "description": format!("Phone the user, say an opening line and return their first reply. Use it when you need a decision or want to talk something through, not for plain notifications. {SPEECH_RULES}"),
+            "inputSchema": text("Opening line, e.g. \"Hey, it's Claude. The deploy failed. Want me to roll it back?\"")
+        },
+        {
+            "name": "converse",
+            "description": format!("Say something on the active call and return the user's reply: one conversational turn. Call it once per turn after call_start. {SPEECH_RULES}"),
+            "inputSchema": text("What to say this turn.")
+        },
+        {
+            "name": "say",
+            "description": format!("Speak a short filler on the active call and return immediately, without waiting for a reply. Use it FIRST, in the same turn, whenever you are about to look something up or think hard, so the line is never silent. {SPEECH_RULES}"),
+            "inputSchema": text("A short filler, e.g. \"let me look into that\".")
+        },
+        {
+            "name": "call_end",
+            "description": "Optionally say a closing line, then hang up. Call it when the conversation is finished or the reply was [CALL ENDED].",
+            "inputSchema": {"type": "object", "properties": {"text": {"type": "string", "description": "Closing line (optional)."}}}
+        }
+    ])
+}
+
+fn forward(route: &str, args: &Value) -> String {
+    let base = std::env::var("YAPFC_URL").unwrap_or("http://127.0.0.1:7788".into());
+    let token = match yapfc_engine::config::load_or_create_token() {
+        Ok(t) => t,
+        Err(e) => return format!("[ERROR] token: {e}"),
+    };
+    let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(300)).build();
+    match agent
+        .post(&format!("{base}/{route}"))
+        .set("x-yapfc-token", &token)
+        .send_json(json!({"text": args.get("text").and_then(Value::as_str).unwrap_or("")}))
+    {
+        Ok(r) => r.into_string().unwrap_or_else(|e| format!("[ERROR] {e}")),
+        Err(ureq::Error::Status(c, _)) => format!("[ERROR] daemon replied HTTP {c}"),
+        Err(_) => "[ERROR] the yap-fc daemon is not running. Ask the user to start it.".into(),
+    }
+}
+
+fn handle(msg: &Value) -> Option<Value> {
+    let id = msg.get("id")?.clone(); // no id = notification: no reply
+    let params = msg.get("params").cloned().unwrap_or(Value::Null);
+    let result = match msg.get("method").and_then(Value::as_str)? {
+        "initialize" => json!({
+            "protocolVersion": params.get("protocolVersion").cloned().unwrap_or(json!("2025-03-26")),
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "yap-fc", "version": env!("CARGO_PKG_VERSION")},
+            "instructions": INSTRUCTIONS
+        }),
+        "tools/list" => json!({"tools": tools()}),
+        "tools/call" => {
+            let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            let args = params.get("arguments").cloned().unwrap_or(Value::Null);
+            if !["call_start", "converse", "say", "call_end"].contains(&name) {
+                return Some(json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": format!("unknown tool {name}")}}));
+            }
+            let text = forward(name, &args);
+            json!({"content": [{"type": "text", "text": text}], "isError": text.starts_with("[ERROR]")})
+        }
+        "ping" => json!({}),
+        m => return Some(json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": format!("no method {m}")}})),
+    };
+    Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
+}
+
+fn main() {
+    let stdin = std::io::stdin();
+    let mut out = std::io::stdout();
+    for line in stdin.lock().lines().map_while(Result::ok) {
+        let Ok(msg) = serde_json::from_str::<Value>(line.trim_start_matches('\u{feff}')) else { continue };
+        if let Some(reply) = handle(&msg) {
+            let _ = writeln!(out, "{reply}");
+            let _ = out.flush();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn protocol_basics() {
+        let init = handle(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}})).unwrap();
+        assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
+        assert!(handle(&json!({"jsonrpc":"2.0","method":"notifications/initialized"})).is_none());
+        let list = handle(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).unwrap();
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 4);
+        let bad = handle(&json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"nope"}})).unwrap();
+        assert_eq!(bad["error"]["code"], -32602);
+    }
+}
