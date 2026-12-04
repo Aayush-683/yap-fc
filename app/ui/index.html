@@ -1,0 +1,512 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>yap-fc</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #120b10;
+    --raise: rgba(255, 238, 220, .055);
+    --field: rgba(255, 238, 220, .07);
+    --line: rgba(255, 232, 210, .11);
+    --line-strong: rgba(255, 232, 210, .22);
+    --cream: #f3e9dc;
+    --muted: #cbb9a8;
+    --faint: #a2917f;
+    --orange: #e8894a;
+    --orange-hi: #f19a5d;
+    --ink: #1c0f06;
+    --ok: #8fd4a0;
+    --bad: #f08a78;
+    --ease: cubic-bezier(.16, 1, .3, 1);
+  }
+  * { box-sizing: border-box; }
+  html {
+    min-height: 100%;
+    background:
+      radial-gradient(900px 520px at 8% -8%, rgba(232, 137, 74, .30), transparent 60%),
+      radial-gradient(700px 520px at 105% 38%, rgba(150, 80, 170, .26), transparent 62%),
+      radial-gradient(600px 420px at 0% 108%, rgba(214, 90, 90, .18), transparent 60%),
+      linear-gradient(165deg, #231016 0%, #170e17 48%, #0e0c18 100%);
+    background-attachment: fixed;
+  }
+  body {
+    margin: 0 auto; max-width: 460px; min-height: 100vh;
+    background: transparent; color: var(--cream);
+    font: 14px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+    caret-color: var(--orange);
+  }
+  ::selection { background: var(--orange); color: var(--ink); }
+  ::-webkit-scrollbar { width: 10px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 10px; border: 2px solid #170e17; }
+  ::-webkit-scrollbar-thumb:hover { background: #4a4037; }
+
+  main { padding: 26px 24px 130px; }
+  .screen[hidden], .grp[hidden] { display: none; }
+
+  header { display: flex; align-items: center; gap: 14px; margin-bottom: 20px; }
+  .logo { position: relative; width: 52px; height: 52px; flex: none; padding: 0; border: 0; border-radius: 50%; background: none; box-shadow: none; cursor: pointer;
+    --px: 0; --py: 0;
+    transform: translate(calc(var(--px) * 5px), calc(var(--py) * 5px)) rotate(calc(var(--px) * 7deg));
+    transition: transform .5s var(--ease); }
+  .logo::before { content: ""; position: absolute; inset: -14px; border-radius: 50%; pointer-events: none; z-index: -1;
+    background: radial-gradient(circle, rgba(232, 137, 74, .20), rgba(150, 80, 170, .08) 55%, transparent 70%);
+    animation: breathe 5s ease-in-out infinite; }
+  @keyframes breathe { 0%, 100% { opacity: .4; transform: scale(.94); } 50% { opacity: .8; transform: scale(1.04); } }
+  .logo:hover { filter: none; }
+  .logo:active img { transform: scale(.92); }
+  .logo img { width: 100%; height: 100%; display: block; animation: settle 900ms var(--ease) both; }
+  .logo::after { content: ""; position: absolute; inset: 0; border-radius: 50%; border: 2px solid var(--orange); opacity: 0; pointer-events: none; }
+  .logo.ping::after { animation: ripple 1300ms var(--ease) 1500ms; }
+  @keyframes ripple { from { opacity: .8; transform: scale(.9); } to { opacity: 0; transform: scale(2.1); } }
+  @keyframes settle { from { transform: rotate(-70deg) scale(.82); opacity: 0; } to { transform: none; opacity: 1; } }
+  .nb { white-space: nowrap; }
+  h1 { margin: 0; font-size: 20px; line-height: 1.2; font-weight: 700; letter-spacing: -.01em; text-wrap: balance; }
+  header p { margin: 4px 0 0; color: var(--muted); font-size: 13px; text-wrap: balance; }
+
+  .status {
+    display: flex; align-items: center; gap: 10px;
+    padding: 11px 14px; border-radius: 12px;
+    background: linear-gradient(135deg, rgba(232, 137, 74, .16), rgba(150, 80, 170, .10)); border: 1px solid var(--line-strong);
+    margin-bottom: 26px; font-weight: 500;
+  }
+  .status > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--faint); }
+  .status { position: relative; overflow: hidden; }
+  .status[data-state="busy"]::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px;
+    background: linear-gradient(90deg, transparent 0, var(--orange) 20%, #f5c08e 30%, transparent 50%) 0 0 / 200% 100%; animation: load 1.8s linear infinite; }
+  .status[data-state="busy"][style*="--p"]::after { width: calc(var(--p) * 1%); right: auto; background: linear-gradient(90deg, var(--orange), #f5c08e); animation: none; transition: width .4s var(--ease); }
+  @keyframes load { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+  .dot { position: relative; }
+  .dot::after { content: ""; position: absolute; inset: 0; border-radius: 50%; border: 1.5px solid currentColor; opacity: 0; will-change: transform, opacity; }
+  .status[data-state="ok"] .dot { background: var(--ok); color: var(--ok); box-shadow: 0 0 0 4px rgba(143, 212, 160, .14); }
+  .status[data-state="ok"] .dot::after { animation: sonar 3.6s cubic-bezier(.2, .6, .3, 1) infinite; }
+  .status[data-calling] .dot { background: var(--orange); color: var(--orange); box-shadow: 0 0 0 4px rgba(232, 137, 74, .16); }
+  .status[data-calling] .dot::after { animation: sonar 1.4s cubic-bezier(.2, .6, .3, 1) infinite; }
+  @keyframes sonar { from { opacity: .7; transform: scale(1); } to { opacity: 0; transform: scale(2.4); } }
+  .status[data-state="busy"] .dot { background: var(--orange); animation: pulse 1.3s ease-in-out infinite; }
+  .status[data-state="warn"] .dot { background: var(--bad); }
+  @keyframes pulse { 50% { opacity: .35; transform: scale(.8); } }
+
+  section { margin-bottom: 26px; }
+  h2 { margin: 0 0 10px; font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--faint); }
+
+  .field { display: block; margin-bottom: 12px; }
+  .field > span { display: block; margin-bottom: 5px; font-size: 13px; color: var(--muted); }
+  .hint { display: block; margin-top: 5px; font-size: 12px; font-style: normal; color: var(--faint); }
+  input[type=text], input[type=password] {
+    width: 100%; height: 40px; padding: 0 12px;
+    background: var(--field); color: var(--cream);
+    border: 1px solid var(--line); border-radius: 10px;
+    font: inherit; transition: border-color .15s, background .15s;
+  }
+  input::placeholder { color: var(--faint); }
+  input:hover { border-color: var(--line-strong); }
+  input:focus-visible, button:focus-visible, summary:focus-visible, .toggle input:focus-visible + .track {
+    outline: 2px solid var(--orange); outline-offset: 2px; border-color: transparent;
+  }
+
+  .voices { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  button.voice {
+    display: flex; flex-direction: column; align-items: flex-start; gap: 2px; height: auto; padding: 10px 12px;
+    text-align: left; font-weight: 500; color: var(--cream);
+    background: var(--raise); border: 1px solid var(--line); box-shadow: none;
+  }
+  button.voice { transition: transform .35s var(--ease), background .2s, border-color .2s, box-shadow .3s; }
+  button.voice:hover { background: rgba(255, 238, 220, .10); filter: none; border-color: var(--line-strong); transform: translateY(-2px); }
+  button.voice:active { transform: translateY(0) scale(.97); }
+  .voices.first .voice { animation: rise .6s var(--ease) both; animation-delay: calc(var(--i) * 35ms); }
+  @keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+  .screen.enter { animation: enter .5s var(--ease) both; }
+  @keyframes enter { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+  .voice b { font-weight: 600; font-size: 14px; display: flex; align-items: center; gap: 7px; width: 100%; }
+  .voice small { color: var(--faint); font-size: 12px; font-weight: 400; }
+  .voice .tag { margin-left: auto; font-size: 10px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--orange-hi); }
+  .voice[aria-checked="true"] {
+    background: linear-gradient(135deg, rgba(245, 162, 102, .26), rgba(150, 80, 170, .18));
+    border-color: rgba(245, 162, 102, .75);
+    box-shadow: 0 6px 16px -8px rgba(0, 0, 0, .65);
+  }
+  .voice[aria-checked="true"] small { color: var(--muted); }
+  .eq { display: none; align-items: flex-end; gap: 2px; height: 14px; margin-left: auto; }
+  .eq s { display: block; width: 3px; height: 100%; border-radius: 2px; background: linear-gradient(to top, #e57b45, #f5c08e); transform-origin: bottom; transform: scaleY(.25); }
+  .voice.speaking .eq, .voice.loading .eq { display: flex; }
+  .voice.speaking .tag, .voice.loading .tag { display: none; }
+  .voice.speaking .eq s { animation: eq .9s ease-in-out infinite; }
+  .voice.speaking .eq s:nth-child(2) { animation-delay: -.3s; animation-duration: 1.1s; }
+  .voice.speaking .eq s:nth-child(3) { animation-delay: -.6s; animation-duration: .8s; }
+  .voice.speaking .eq s:nth-child(4) { animation-delay: -.15s; animation-duration: 1.25s; }
+  .voice.loading .eq s { animation: eqwait 1s ease-in-out infinite; }
+  .voice.loading .eq s:nth-child(2) { animation-delay: .15s; }
+  .voice.loading .eq s:nth-child(3) { animation-delay: .3s; }
+  .voice.loading .eq s:nth-child(4) { animation-delay: .45s; }
+  @keyframes eq { 0%, 100% { transform: scaleY(.22); } 25% { transform: scaleY(1); } 55% { transform: scaleY(.45); } 80% { transform: scaleY(.85); } }
+  @keyframes eqwait { 0%, 100% { transform: scaleY(.2); opacity: .5; } 50% { transform: scaleY(.45); opacity: 1; } }
+
+  .toggle { display: flex; align-items: flex-start; gap: 12px; padding: 11px 0; cursor: pointer; border-top: 1px solid var(--line); }
+  .toggle:first-of-type { border-top: 0; }
+  .toggle .txt { flex: 1; }
+  .toggle .txt b { display: block; font-weight: 500; }
+  .toggle .txt small { display: block; margin-top: 2px; color: var(--faint); font-size: 12px; }
+  .toggle input { position: absolute; opacity: 0; pointer-events: none; }
+  .track { flex: none; width: 38px; height: 22px; margin-top: 1px; border-radius: 22px; background: rgba(255, 238, 220, .16); position: relative; transition: background .2s; }
+  .track::after { content: ""; position: absolute; left: 3px; top: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--cream); transition: transform .25s var(--ease); }
+  .toggle input:checked + .track { background: linear-gradient(135deg, #f5a266, #e0703f); }
+  .track::after { transition: transform .3s var(--ease), width .2s var(--ease); }
+  .toggle:active .track::after { width: 21px; }
+  .toggle input:checked + .track::after { transform: translateX(16px); background: #fff7ee; }
+  .toggle:active input:checked + .track::after { transform: translateX(11px); }
+
+
+  details { border-top: 1px solid var(--line); padding-top: 4px; }
+  summary { list-style: none; cursor: pointer; padding: 12px 0; display: flex; align-items: center; justify-content: space-between; font-weight: 500; border-radius: 6px; }
+  summary::-webkit-details-marker { display: none; }
+  summary::after { content: ""; width: 9px; height: 9px; border-right: 2px solid var(--faint); border-bottom: 2px solid var(--faint); transform: rotate(45deg) translate(-2px, -2px); transition: transform .25s var(--ease); }
+  details[open] summary::after { transform: rotate(-135deg) translate(-2px, -2px); }
+  summary small { margin-left: 8px; margin-right: auto; color: var(--faint); font-weight: 400; font-size: 12px; }
+  .adv { padding: 6px 0 4px; }
+  .pick { display: flex; gap: 8px; }
+
+  button {
+    height: 40px; padding: 0 18px; border: 0; border-radius: 10px;
+    font: inherit; font-weight: 600; cursor: pointer;
+    background: var(--raise); color: var(--cream);
+    transition: background .15s, transform .15s var(--ease), opacity .15s;
+  }
+  button { position: relative; isolation: isolate; overflow: hidden; }
+  button.primary::before { content: ""; position: absolute; inset: 0; z-index: -1; background: linear-gradient(135deg, #ffd2a8, #f5a266);
+    clip-path: circle(0% at var(--x, 50%) var(--y, 50%)); transition: clip-path .55s var(--ease); }
+  button.primary.in::before { clip-path: circle(150% at var(--x, 50%) var(--y, 50%)); }
+  button.primary:active::before { clip-path: circle(150% at 50% 50%); }
+  button.primary { background: linear-gradient(135deg, #f5a266 0%, #e57b45 55%, #d9603f 100%); color: var(--ink); box-shadow: 0 6px 16px -8px rgba(0, 0, 0, .65); }
+  button:hover { filter: brightness(1.04); }
+  button.primary:hover { filter: none; }
+  button:active { transform: translateY(1px) scale(.99); }
+  button.ghost { border: 1px solid var(--line-strong); }
+  button.ghost:hover { background: rgba(255, 238, 220, .11); filter: none; }
+  button.small { height: 32px; padding: 0 12px; font-size: 13px; }
+  button:disabled { opacity: .5; cursor: default; transform: none; }
+  button:disabled::before { display: none; }
+
+  footer {
+    position: fixed; left: 50%; bottom: 0; transform: translateX(-50%);
+    width: 100%; max-width: 460px; padding: 26px 24px 16px;
+    background: linear-gradient(to top, #120b10 62%, rgba(18, 11, 16, 0));
+  }
+  #msg { position: absolute; left: 24px; right: 24px; bottom: 74px; display: flex; align-items: flex-start; gap: 10px; padding: 10px 14px;
+    opacity: 0; transform: translateY(10px); pointer-events: none; z-index: 2;
+    border-radius: 12px; border: 1px solid transparent; background: #1d1319; font-size: 13px; line-height: 1.4; color: var(--cream);
+    box-shadow: 0 10px 28px -10px rgba(0, 0, 0, .7); transition: opacity .3s, transform .45s var(--ease); }
+  #msg.show { opacity: 1; transform: none; }
+  #msg span { flex: 1; min-width: 0; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+  #msg .ico { flex: none; width: 18px; height: 18px; margin-top: 1px; border-radius: 50%; background: center / 12px no-repeat; }
+  #msg[data-kind="ok"] { background: linear-gradient(135deg, rgba(143, 212, 160, .16), rgba(143, 212, 160, .06)), #17201a; border-color: rgba(143, 212, 160, .35); }
+  #msg[data-kind="ok"] .ico { background-color: var(--ok); background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%230c1a10' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 6.3l2.4 2.4 4.6-5'/%3E%3C/svg%3E"); }
+  #msg[data-kind="bad"] { background: linear-gradient(135deg, rgba(240, 138, 120, .18), rgba(240, 138, 120, .06)), #271513; border-color: rgba(240, 138, 120, .4); }
+  #msg[data-kind="bad"] .ico { background-color: var(--bad); background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%232a0f0a' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M6 2.8v3.6M6 9.1v.1'/%3E%3C/svg%3E"); }
+  #msg[data-kind="wait"] { background: linear-gradient(135deg, rgba(232, 137, 74, .18), rgba(150, 80, 170, .10)), #241519; border-color: rgba(232, 137, 74, .35); }
+  #msg[data-kind="wait"] .ico { border: 2px solid rgba(243, 233, 220, .25); border-top-color: var(--orange); animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .btns { display: flex; gap: 10px; }
+  .btns .primary { flex: 1; }
+
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<main>
+
+<div class="screen" id="s-login" hidden>
+  <header>
+    <button class="logo" type="button" aria-label="yap-fc"><img src="logo.png" alt=""></button>
+    <div>
+      <h1>Yet Another <span class="nb">Phone-bridge</span><br>For Claude</h1>
+      <p id="login-sub">Sign in with your free Linphone SIP account. yap-fc uses it to phone you.</p>
+    </div>
+  </header>
+  <section>
+    <h2>Account</h2>
+    <label class="field"><span>SIP username</span>
+      <input type="text" id="user" autocomplete="off" spellcheck="false" placeholder="aayush-yap">
+      <em class="hint">Just the name, without @domain. No account yet? Make one free at linphone.org.</em>
+    </label>
+    <label class="field"><span>SIP password</span>
+      <input type="password" id="pass" autocomplete="new-password">
+      <em class="hint" id="pwnote"></em>
+    </label>
+  </section>
+  <section>
+    <details id="more">
+      <summary>More options<small>domain, caller, models</small></summary>
+      <div class="adv">
+        <label class="field"><span>SIP domain</span>
+          <input type="text" id="domain" spellcheck="false">
+        </label>
+        <label class="field"><span>Number or address to call</span>
+          <input type="text" id="callee" spellcheck="false" placeholder="Your own account">
+          <em class="hint">Empty rings the phone signed in to your account.</em>
+        </label>
+        <label class="field"><span>Caller name</span>
+          <input type="text" id="display_name">
+        </label>
+        <div class="field"><span>Speech models folder</span>
+          <div class="pick">
+            <input type="text" id="models_dir" spellcheck="false" placeholder="Default location" aria-label="Speech models folder">
+            <button class="ghost" id="browse" type="button">Browse</button>
+          </div>
+          <em class="hint">Changing it needs a restart.</em>
+        </div>
+      </div>
+    </details>
+  </section>
+</div>
+
+<div class="screen" id="s-main" hidden>
+  <header>
+    <button class="logo" type="button" aria-label="yap-fc"><img src="logo.png" alt=""></button>
+    <div>
+      <h1>Yet Another <span class="nb">Phone-bridge</span><br>For Claude</h1>
+      <p>Claude Code phones you when it needs a decision.</p>
+    </div>
+  </header>
+
+  <div class="status" id="statusbox" data-state="busy" role="status" aria-live="polite">
+    <i class="dot"></i><span id="status">Starting...</span><button id="test" class="primary small" type="button" disabled>Try calling me</button>
+  </div>
+
+  <section>
+    <h2>Voice <span style="text-transform:none;letter-spacing:0;font-weight:400">&middot; tap one to hear it</span></h2>
+    <div class="voices" id="voices" role="radiogroup" aria-label="Claude's voice on the call"></div>
+    <input type="hidden" id="voice">
+  </section>
+
+  <section>
+    <h2>During calls</h2>
+    <label class="toggle">
+      <span class="txt"><b>Let me interrupt</b><small>Talk over Claude and it stops. Turn off on speakerphone.</small></span>
+      <input type="checkbox" id="barge_in"><span class="track"></span>
+    </label>
+    <label class="toggle">
+      <span class="txt"><b>Softer voice</b><small>Rolls off the harsh highs for a warmer sound.</small></span>
+      <input type="checkbox" id="soft"><span class="track"></span>
+    </label>
+    <label class="toggle">
+      <span class="txt"><b>Start when I log in</b><small>Runs quietly in the tray so Claude can always reach you.</small></span>
+      <input type="checkbox" id="autostart"><span class="track"></span>
+    </label>
+  </section>
+
+</div>
+
+</main>
+
+<footer>
+  <div id="msg" role="status" aria-live="polite"><i class="ico"></i><span id="msgtext"></span></div>
+  <div class="btns grp" id="f-login" hidden>
+    <button class="ghost" id="back" type="button" hidden>Back</button>
+    <button id="signin" class="primary">Sign in</button>
+  </div>
+  <div class="btns grp" id="f-main" hidden>
+    <button id="save" class="primary">Save</button>
+    <button id="edit-account" class="ghost" type="button">Account settings</button>
+    <button id="connect" class="ghost" type="button">Connect to Claude Code</button>
+  </div>
+</footer>
+
+<script>
+// opened in a plain browser (design preview): fake backend. Add ?login to see the sign-in screen.
+const invoke = window.__TAURI__ ? window.__TAURI__.core.invoke : async (c) => ({
+  get_settings: { settings: { user: "aayush-yap", domain: "sip.linphone.org", callee: "", display_name: "Claude", voice: 18, barge_in: true, soft: true, autostart: true, models_dir: "" }, has_password: !location.search.includes("login"), status: "Ready. Claude can call you.", voices: [["am_puck (default, playful)", 18], ["am_adam", 11], ["am_echo", 12], ["am_eric", 13], ["am_fenrir", 14], ["am_liam", 15], ["am_michael", 16], ["am_onyx", 17], ["af_heart", 3], ["af_bella", 2], ["bm_daniel", 24], ["bm_george", 26]] },
+}[c] ?? null);
+const $ = (id) => document.getElementById(id);
+const textIds = ["user", "domain", "callee", "display_name", "models_dir"];
+const boolIds = ["barge_in", "soft", "autostart"];
+let loaded = false, routed = false, hasPw = false, calling = false;
+let voices = [], playing = 0, waiting = 0;
+
+let fade = 0;
+function say(text, kind) {
+  clearTimeout(fade);
+  if (text) $("msgtext").textContent = text; // keep the old text while it slides out
+  $("msg").dataset.kind = text ? kind || "" : $("msg").dataset.kind;
+  $("msg").classList.toggle("show", !!text);
+  if (kind === "ok") fade = setTimeout(() => say(""), 4500);
+}
+
+function go(screen, editing) {
+  $("s-login").hidden = screen !== "login";
+  $("s-main").hidden = screen !== "main";
+  $("f-login").hidden = screen !== "login";
+  $("f-main").hidden = screen !== "main";
+  const el = $(screen === "login" ? "s-login" : "s-main");
+  el.classList.remove("enter"); void el.offsetWidth; el.classList.add("enter");
+  if (screen === "login") {
+    $("back").hidden = !editing;
+    $("signin").textContent = editing ? "Verify and save" : "Sign in";
+    $("login-sub").textContent = editing ? "Account settings" : "Sign in with your free Linphone SIP account. yap-fc uses it to phone you.";
+    $("more").open = !!editing;
+  }
+  say("");
+  window.scrollTo(0, 0);
+}
+
+// friendly names; ids are Kokoro v1.0 speakers (prefix: a/b = American/British, m/f = male/female)
+const looks = { 18: "Puck", 11: "Adam", 12: "Echo", 13: "Eric", 14: "Fenrir", 15: "Liam", 16: "Michael", 17: "Onyx", 3: "Heart", 2: "Bella", 24: "Daniel", 26: "George" };
+function describe(name) {
+  const code = name.split(" ")[0];
+  return (code[0] === "b" ? "British" : "American") + " · " + (code[1] === "f" ? "Female" : "Male");
+}
+function renderVoices() {
+  const cur = parseInt($("voice").value, 10);
+  $("voices").innerHTML = voices.map(([n, id], i) =>
+    '<button type="button" class="voice' + (id === playing ? " speaking" : "") + (id === waiting ? " loading" : "") +
+    '" role="radio" aria-checked="' + (id === cur) + '" data-id="' + id + '" style="--i:' + i + '">' +
+    "<b>" + (looks[id] || n) + (id === 18 ? '<span class="tag">Default</span>' : "") +
+    '<i class="eq"><s></s><s></s><s></s><s></s></i></b><small>' + describe(n) + "</small></button>").join("");
+}
+function pickVoice(id) { $("voice").value = id; renderVoices(); }
+$("voices").classList.add("first"); // staggered entrance on the first render only
+setTimeout(() => $("voices").classList.remove("first"), 1500);
+
+let sample = null;
+async function preview(id) {
+  if (sample) sample.pause();
+  playing = 0; waiting = id; renderVoices();
+  try {
+    const bytes = await invoke("preview_voice", { id, soft: $("soft").checked });
+    if (waiting !== id) return; // they tapped another voice meanwhile
+    waiting = 0;
+    if (!bytes) { renderVoices(); return; } // preview unavailable (browser preview)
+    sample = new Audio(URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: "audio/wav" })));
+    const done = () => { if (playing === id) { playing = 0; renderVoices(); } };
+    sample.onended = sample.onerror = done;
+    await sample.play();
+    playing = id; renderVoices();
+  } catch (e) { waiting = playing = 0; renderVoices(); say(String(e), "bad"); }
+}
+$("voices").onclick = (e) => {
+  const b = e.target.closest(".voice");
+  if (!b) return;
+  const id = parseInt(b.dataset.id, 10);
+  pickVoice(id);
+  preview(id);
+};
+
+async function refresh() {
+  const v = await invoke("get_settings");
+  $("status").textContent = v.status;
+  const ready = /^ready/i.test(v.status);
+  const pct = /^downloading.*?(\d+)%/i.exec(v.status);
+  if (pct) $("statusbox").style.setProperty("--p", pct[1]); else $("statusbox").style.removeProperty("--p");
+  $("statusbox").dataset.state = ready ? "ok" : /^(loading|starting|downloading)/i.test(v.status) ? "busy" : "warn";
+  if (!calling) $("test").disabled = !ready;
+  if (loaded) return;
+  loaded = true;
+  const s = v.settings;
+  hasPw = v.has_password;
+  textIds.forEach((k) => ($(k).value = s[k]));
+  boolIds.forEach((k) => ($(k).checked = s[k]));
+  voices = v.voices;
+  pickVoice(s.voice);
+  $("pwnote").textContent = hasPw ? "Saved in your OS keychain. Leave empty to keep it." : "";
+  $("pass").placeholder = hasPw ? "••••••••" : "";
+  if (!routed) { routed = true; go(hasPw && s.user ? "main" : "login"); }
+}
+
+function collect() {
+  const s = {};
+  textIds.forEach((k) => (s[k] = $(k).value.trim()));
+  boolIds.forEach((k) => (s[k] = $(k).checked));
+  s.voice = parseInt($("voice").value, 10);
+  return s;
+}
+
+async function persist() {
+  await invoke("save_settings", { settings: collect(), passwordNew: $("pass").value || null });
+  $("pass").value = "";
+  loaded = false;
+  await refresh();
+}
+
+$("signin").onclick = async () => {
+  $("signin").disabled = true;
+  say("Checking your account...", "wait");
+  try {
+    await invoke("verify_account", { user: $("user").value.trim(), domain: $("domain").value.trim(), passwordNew: $("pass").value || null });
+    await persist();
+    go("main");
+    say("Signed in.", "ok");
+  } catch (e) { say(String(e), "bad"); }
+  $("signin").disabled = false;
+};
+$("back").onclick = () => go("main");
+$("edit-account").onclick = () => go("login", true);
+$("connect").onclick = async () => {
+  $("connect").disabled = true;
+  say("Connecting...", "wait");
+  try { say((await invoke("connect_claude")) || "Connected.", "ok"); } catch (e) { say(String(e), "bad"); }
+  $("connect").disabled = false;
+};
+$("browse").onclick = async () => {
+  const p = await invoke("pick_folder");
+  if (p) $("models_dir").value = p;
+};
+$("save").onclick = async () => {
+  $("save").disabled = true;
+  try { await persist(); say("Saved.", "ok"); } catch (e) { say("Could not save: " + e, "bad"); }
+  $("save").disabled = false;
+};
+$("test").onclick = async () => {
+  calling = true;
+  $("test").disabled = true;
+  $("test").textContent = "Calling...";
+  $("statusbox").toggleAttribute("data-calling", true);
+  say("Calling your phone...", "wait");
+  try { say("Call finished. Claude heard: " + (await invoke("test_call")), "ok"); }
+  catch (e) { say(String(e), "bad"); }
+  calling = false;
+  $("test").textContent = "Try calling me";
+  $("statusbox").toggleAttribute("data-calling", false);
+  $("test").disabled = false;
+};
+// primary buttons fill from the side the pointer enters
+document.querySelectorAll("button.primary").forEach((b) => {
+  const at = (e) => { const r = b.getBoundingClientRect(); b.style.setProperty("--x", e.clientX - r.left + "px"); b.style.setProperty("--y", e.clientY - r.top + "px"); };
+  b.addEventListener("pointerenter", (e) => { at(e); requestAnimationFrame(() => b.classList.add("in")); });
+  b.addEventListener("pointerleave", (e) => { at(e); b.classList.remove("in"); });
+  b.addEventListener("focus", () => { if (b.matches(":focus-visible")) { b.style.setProperty("--x", "50%"); b.style.setProperty("--y", "50%"); b.classList.add("in"); } });
+  b.addEventListener("blur", () => b.classList.remove("in"));
+});
+// the logo leans toward the pointer
+if (matchMedia("(hover: hover) and (prefers-reduced-motion: no-preference)").matches) {
+  addEventListener("pointermove", (e) => {
+    const x = e.clientX / innerWidth - 0.5, y = e.clientY / innerHeight - 0.5;
+    document.querySelectorAll(".logo").forEach((l) => { l.style.setProperty("--px", x.toFixed(3)); l.style.setProperty("--py", y.toFixed(3)); });
+  }, { passive: true });
+}
+// click the logo: it spins up and a ring rings out
+document.querySelectorAll(".logo").forEach((b) => {
+  b.onclick = () => {
+    const img = b.firstElementChild;
+    img.animate(
+      [
+        { transform: "rotate(0) scale(1)" },
+        { transform: "rotate(-24deg) scale(.88)", offset: .18 },
+        { transform: "rotate(372deg) scale(1.16)", offset: .72 },
+        { transform: "rotate(360deg) scale(1)" },
+      ],
+      { duration: 2400, easing: "cubic-bezier(.25, .8, .25, 1)" }
+    );
+    b.classList.remove("ping");
+    void b.offsetWidth;
+    b.classList.add("ping");
+  };
+});
+refresh();
+setInterval(refresh, 2000);
+</script>
+</body>
+</html>
