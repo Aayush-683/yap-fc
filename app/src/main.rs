@@ -1,0 +1,398 @@
+// no console window in release
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod models;
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Manager, State, WebviewWindowBuilder, WindowEvent,
+};
+use tauri_plugin_autostart::ManagerExt;
+use yapfc_engine::call::{load_speech, SipConfig};
+use yapfc_engine::config::{load_or_create_token, token_path};
+use yapfc_engine::server::{serve, App};
+
+/// Kokoro v1.0 speaker ids (name, id).
+const VOICES: &[(&str, i32)] = &[
+    ("am_puck (default, playful)", 18),
+    ("am_adam", 11),
+    ("am_echo", 12),
+    ("am_eric", 13),
+    ("am_fenrir", 14),
+    ("am_liam", 15),
+    ("am_michael", 16),
+    ("am_onyx", 17),
+    ("af_heart", 3),
+    ("af_bella", 2),
+    ("bm_daniel", 24),
+    ("bm_george", 26),
+];
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(default)]
+struct Settings {
+    user: String,
+    domain: String,
+    callee: String,
+    display_name: String,
+    voice: i32,
+    barge_in: bool,
+    soft: bool,
+    autostart: bool,
+    models_dir: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            user: String::new(),
+            domain: "sip.linphone.org".into(),
+            callee: String::new(),
+            display_name: "Claude".into(),
+            voice: 18,
+            barge_in: true,
+            soft: true,
+            autostart: true,
+            models_dir: String::new(),
+        }
+    }
+}
+
+struct Shared {
+    settings: Mutex<Settings>,
+    app: Mutex<Option<Arc<App>>>,
+    status: Mutex<String>,
+    busy: std::sync::atomic::AtomicBool, // engine loading or running
+    tray: Mutex<Option<TrayUi>>,
+}
+
+/// Tray bits that show the state: grey icon + tooltip + disabled menu line until Ready.
+struct TrayUi {
+    icon: tauri::tray::TrayIcon,
+    line: MenuItem<tauri::Wry>,
+    color: tauri::image::Image<'static>,
+    grey: tauri::image::Image<'static>,
+}
+
+fn greyed(i: &tauri::image::Image<'_>) -> tauri::image::Image<'static> {
+    let mut px = i.rgba().to_vec();
+    for p in px.chunks_exact_mut(4) {
+        let l = (0.3 * p[0] as f32 + 0.59 * p[1] as f32 + 0.11 * p[2] as f32) as u8;
+        (p[0], p[1], p[2], p[3]) = (l, l, l, (p[3] as f32 * 0.7) as u8);
+    }
+    tauri::image::Image::new_owned(px, i.width(), i.height())
+}
+
+fn data_dir() -> PathBuf {
+    token_path().parent().unwrap().to_path_buf()
+}
+
+fn settings_file() -> PathBuf {
+    data_dir().join("settings.json")
+}
+
+fn models_dir(s: &Settings) -> PathBuf {
+    if !s.models_dir.is_empty() {
+        return s.models_dir.clone().into();
+    }
+    std::env::var("YAPFC_MODELS").map(PathBuf::from).unwrap_or_else(|_| data_dir().join("models"))
+}
+
+fn load_settings() -> Settings {
+    std::fs::read_to_string(settings_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn password() -> Option<String> {
+    keyring::Entry::new("yap-fc", "sip-password")
+        .and_then(|e| e.get_password())
+        .map_err(|e| tracing::warn!("keyring: {e}"))
+        .ok()
+}
+
+fn sip_cfg(s: &Settings) -> Option<SipConfig> {
+    let pass = password()?;
+    if s.user.is_empty() {
+        return None;
+    }
+    Some(SipConfig {
+        user: s.user.clone(),
+        pass,
+        domain: s.domain.clone(),
+        callee: (!s.callee.is_empty()).then(|| s.callee.clone()),
+        display_name: s.display_name.clone(),
+    })
+}
+
+/// Pushes settings into the running engine; the voice/toggles apply to the next sentence.
+fn apply(sh: &Shared, s: &Settings) {
+    std::env::set_var("YAPFC_BARGE_IN", if s.barge_in { "1" } else { "0" });
+    std::env::set_var("YAPFC_SOFT", if s.soft { "1" } else { "0" });
+    if let Some(app) = sh.app.lock().unwrap().as_ref() {
+        app.speech.tts.lock().unwrap().sid = s.voice;
+        if let Some(c) = sip_cfg(s) {
+            *app.cfg.write().unwrap() = c;
+        }
+    }
+}
+
+fn set_status(sh: &Shared, msg: &str) {
+    *sh.status.lock().unwrap() = msg.into();
+    tracing::info!("status: {msg}");
+    if let Some(t) = sh.tray.lock().unwrap().as_ref() {
+        let ready = msg.starts_with("Ready");
+        let _ = t.icon.set_icon(Some(if ready { t.color.clone() } else { t.grey.clone() }));
+        let _ = t.icon.set_tooltip(Some(format!("yap-fc: {msg}")));
+        let _ = t.line.set_text(msg);
+    }
+}
+
+/// Loads the speech models (about a minute) and serves the local API, until the app quits.
+fn start_engine(handle: AppHandle) {
+    use std::sync::atomic::Ordering::SeqCst;
+    if handle.state::<Shared>().busy.swap(true, SeqCst) {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        let sh = handle.state::<Shared>();
+        let fail = |m: &str| {
+            set_status(&sh, m);
+            sh.busy.store(false, SeqCst);
+        };
+        let s = sh.settings.lock().unwrap().clone();
+        let Some(cfg) = sip_cfg(&s) else {
+            return fail("Add your SIP account below, then save.");
+        };
+        let dir = models_dir(&s);
+        if !models::missing(&dir).is_empty() {
+            set_status(&sh, "Downloading speech models, 0%...");
+            let (h2, d2) = (handle.clone(), dir.clone());
+            let got = tokio::task::spawn_blocking(move || {
+                let sh = h2.state::<Shared>();
+                models::download(&d2, &|done, total| {
+                    let msg = format!("Downloading speech models, {}% ({} of {} MB)", done * 100 / total.max(1), done >> 20, total >> 20);
+                    set_status(&sh, &msg);
+                })
+            })
+            .await;
+            match got {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => return fail(&format!("Download failed: {e}. Press Save to retry, it resumes.")),
+                Err(e) => return fail(&format!("Download failed: {e}")),
+            }
+        }
+        set_status(&sh, "Loading the voice, about a minute...");
+        let d = dir.to_string_lossy().to_string();
+        let speech = match tokio::task::spawn_blocking(move || load_speech(&d)).await {
+            Ok(Ok(sp)) => sp,
+            Ok(Err(e)) => return fail(&format!("Voice failed to load: {e}")),
+            Err(e) => return fail(&format!("Voice failed to load: {e}")),
+        };
+        let token = match load_or_create_token() {
+            Ok(t) => t,
+            Err(e) => return fail(&format!("Token error: {e}")),
+        };
+        let app = App::new(cfg, speech, token);
+        *sh.app.lock().unwrap() = Some(app.clone());
+        apply(&sh, &s);
+        set_status(&sh, "Ready. Claude can call you.");
+        if let Err(e) = serve(app, "7788").await {
+            fail(&format!("API stopped: {e}"));
+        }
+    });
+}
+
+#[derive(Serialize)]
+struct View {
+    settings: Settings,
+    has_password: bool,
+    status: String,
+    voices: Vec<(&'static str, i32)>,
+}
+
+#[tauri::command]
+fn get_settings(sh: State<Shared>) -> View {
+    View {
+        settings: sh.settings.lock().unwrap().clone(),
+        has_password: password().is_some(),
+        status: sh.status.lock().unwrap().clone(),
+        voices: VOICES.to_vec(),
+    }
+}
+
+#[tauri::command]
+fn save_settings(handle: AppHandle, sh: State<Shared>, settings: Settings, password_new: Option<String>) -> Result<(), String> {
+    if let Some(p) = password_new.filter(|p| !p.is_empty()) {
+        keyring::Entry::new("yap-fc", "sip-password")
+            .and_then(|e| e.set_password(&p))
+            .map_err(|e| format!("could not store the password: {e}"))?;
+    }
+    std::fs::create_dir_all(data_dir()).map_err(|e| e.to_string())?;
+    std::fs::write(settings_file(), serde_json::to_string_pretty(&settings).unwrap()).map_err(|e| e.to_string())?;
+    *sh.settings.lock().unwrap() = settings.clone();
+    let al = handle.autolaunch();
+    let _ = if settings.autostart { al.enable() } else { al.disable() };
+    apply(&sh, &settings);
+    start_engine(handle); // no-op when already running
+    Ok(())
+}
+
+#[tauri::command]
+async fn test_call(sh: State<'_, Shared>) -> Result<String, String> {
+    let app = sh.app.lock().unwrap().clone().ok_or("The voice is not loaded yet.")?;
+    Ok(app.test_call("Hey, it's Claude. This is a test call from yap-fc. Can you hear me okay?").await)
+}
+
+/// Sign-in check: REGISTER only, nothing rings. Empty password = the stored one.
+#[tauri::command]
+async fn verify_account(user: String, domain: String, password_new: Option<String>) -> Result<(), String> {
+    let pass = password_new.filter(|p| !p.is_empty()).or_else(password).ok_or("Enter your password.")?;
+    if user.is_empty() {
+        return Err("Enter your username.".into());
+    }
+    let cfg = SipConfig { user, pass, domain, callee: None, display_name: String::new() };
+    yapfc_engine::call::verify_account(&cfg).await.map_err(|e| e.to_string())
+}
+
+/// A short sample of one voice, as WAV bytes, exactly as it sounds on the phone.
+#[tauri::command]
+async fn preview_voice(sh: State<'_, Shared>, id: i32, soft: bool) -> Result<Vec<u8>, String> {
+    let app = sh.app.lock().unwrap().clone().ok_or("The voice is still loading, try again in a minute.")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        yapfc_engine::call::preview_wav(&app.speech, "Hi! It's Claude. I hope I sound fine on your end.", id, soft)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
+/// Native folder picker; None when cancelled.
+#[tauri::command]
+/// The MCP wrapper ships beside the app (installer resources); a dev build finds the engine's own build.
+fn mcp_path(handle: &AppHandle) -> Option<PathBuf> {
+    let name = if cfg!(windows) { "yap-fc-mcp.exe" } else { "yap-fc-mcp" };
+    let dev = if cfg!(windows) { "mcp.exe" } else { "mcp" };
+    let exe = std::env::current_exe().ok()?;
+    let here = exe.parent()?;
+    let mut tries = vec![here.join(name), here.join("mcp").join(name)];
+    if let Ok(r) = handle.path().resource_dir() {
+        tries.push(r.join(name));
+        tries.push(r.join("mcp").join(name));
+    }
+    tries.push(here.join("../../../engine/target/release").join(dev));
+    tries.into_iter().find(|p| p.is_file()).and_then(|p| p.canonicalize().ok())
+}
+
+/// Registers the MCP server with Claude Code (user scope), the same as typing `claude mcp add` yourself.
+#[tauri::command]
+async fn connect_claude(handle: AppHandle) -> Result<String, String> {
+    let mcp = mcp_path(&handle).ok_or("Could not find the yap-fc MCP file next to the app.")?;
+    let mcp = mcp.to_string_lossy().trim_start_matches(r"\\?\").to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        let run = |args: &[&str]| {
+            let mut c = if cfg!(windows) { std::process::Command::new("cmd") } else { std::process::Command::new("claude") };
+            if cfg!(windows) {
+                c.args(["/C", "claude"]);
+                #[cfg(windows)]
+                std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
+            }
+            c.args(args).output()
+        };
+        let _ = run(&["mcp", "remove", "yap-fc", "--scope", "user"]);
+        match run(&["mcp", "add", "yap-fc", "--scope", "user", "--", &mcp]) {
+            Ok(o) if o.status.success() => Ok("Connected. Start a new Claude Code session to use it.".to_string()),
+            Ok(o) => Err(format!("Claude Code said: {}", String::from_utf8_lossy(&o.stderr).trim())),
+            Err(_) => Err("Claude Code isn't installed or isn't on your PATH.".to_string()),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn pick_folder(handle: AppHandle) -> Option<String> {
+    use tauri_plugin_dialog::DialogExt;
+    let h = handle.clone();
+    tauri::async_runtime::spawn_blocking(move || h.dialog().file().blocking_pick_folder())
+        .await
+        .ok()
+        .flatten()
+        .map(|p| p.to_string())
+}
+
+fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+fn main() {
+    yapfc_engine::perf::no_throttle();
+    if let Ok(f) = std::fs::create_dir_all(data_dir()).and_then(|_| std::fs::File::create(data_dir().join("yap-fc.log"))) {
+        let _ = tracing_subscriber::fmt()
+            .with_writer(Arc::new(f))
+            .with_ansi(false)
+            .with_env_filter("info,hickory_net=warn,hickory_resolver=warn")
+            .try_init();
+    }
+    // the login shortcut passes --hidden, so boot starts in the tray
+    let hidden = std::env::args().any(|a| a == "--hidden");
+    let first_run = !settings_file().exists();
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| show_main(app)))
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
+        .manage(Shared { settings: Mutex::new(load_settings()), app: Mutex::new(None), status: Mutex::new(String::new()), busy: Default::default(), tray: Default::default() })
+        .invoke_handler(tauri::generate_handler![get_settings, save_settings, test_call, pick_folder, connect_claude, preview_voice, verify_account])
+        .setup(move |app| {
+            // first launch: show the window (there is nothing to run yet) and turn start-on-login on
+            let show = !hidden || first_run;
+            let w = WebviewWindowBuilder::from_config(app.handle(), &app.config().app.windows[0])?.visible(show).build()?;
+            if first_run {
+                let _ = app.autolaunch().enable();
+            }
+            let hide = w.clone();
+            w.on_window_event(move |e| {
+                if let WindowEvent::CloseRequested { api, .. } = e {
+                    api.prevent_close();
+                    let _ = hide.hide();
+                }
+            });
+
+            let line = MenuItem::with_id(app, "status", "Starting...", false, None::<&str>)?;
+            let open = MenuItem::with_id(app, "open", "Open yap-fc", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+            let color = app.default_window_icon().unwrap().clone().to_owned();
+            let grey = greyed(&color);
+            let icon = TrayIconBuilder::new()
+                .icon(grey.clone())
+                .tooltip("yap-fc: Starting...")
+                .menu(&Menu::with_items(app, &[&line, &open, &quit])?)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, e| match e.id.as_ref() {
+                    "open" => show_main(app),
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, e| {
+                    if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+                        show_main(tray.app_handle());
+                    }
+                })
+                .build(app)?;
+            let sh = app.state::<Shared>();
+            *sh.tray.lock().unwrap() = Some(TrayUi { icon, line, color, grey });
+            apply(&sh, &sh.settings.lock().unwrap().clone());
+            set_status(&sh, "Starting...");
+            start_engine(app.handle().clone());
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("failed to run app");
+}
