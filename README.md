@@ -39,6 +39,17 @@ yap-fc is a small tray app plus an MCP server. Claude rings your phone over a **
 - **12 voices**, with a live preview, plus your own pronunciation list for tricky words (`kubectl = cube control`).
 - **Office-safe.** Claude is told to keep calls short and never say project, client or repo names aloud.
 
+## Why yap-fc
+
+Most ways of getting an agent to call you put a cloud voice AI, a relay server and a phone app in the middle. yap-fc cuts all three.
+
+- **Private.** Whisper and Kokoro run on your machine. No audio goes to a speech API, and there's no API key to manage.
+- **Claude does the talking.** No second model relays for it, so Claude answers with the whole session in its head.
+- **Built for Claude Code only.** The MCP tools, the instructions Claude gets and the call behaviour are all tuned for it, instead of a lowest common denominator across agents.
+- **Nothing to host.** No relay, no Firebase, no LiveKit. One installer and a free Linphone account.
+- **Free and unmetered.** Free SIP and local speech mean no per-minute cost and no call-minute cap.
+- **Rings like any call.** It rings the Linphone app, even on a locked phone.
+
 ## Install
 
 1. Download the installer for your system from [**Releases**](https://github.com/Aayush-683/yap-fc/releases/latest).
