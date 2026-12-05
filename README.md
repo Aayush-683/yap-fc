@@ -1,49 +1,89 @@
+<div align="center">
+
+<img src="docs/logo.png" width="128" alt="yap-fc logo">
+
 # yap-fc
 
-**Yet Another Phone-bridge For Claude.** Claude Code phones you, holds a real two-way voice conversation about the decision it needs, and goes back to work.
+**Claude Code phones you.**<br>
+A real two-way voice call when it needs a decision, or when a long task is done and you're away from the keyboard.
 
-Speech recognition (Whisper) and the voice (Kokoro) run on your machine. The call goes over a free SIP account, so there is no per-minute bill and no audio goes to a speech API.
+[![Release](https://img.shields.io/github/v/release/Aayush-683/yap-fc?color=e8894a&label=release)](https://github.com/Aayush-683/yap-fc/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-e8894a)](LICENSE)
+[![Rust](https://img.shields.io/badge/built%20with-Rust%20%2B%20Tauri-e8894a)](#how-it-works)
+[![Platforms](https://img.shields.io/badge/Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-e8894a)](#install)
+
+[Download](https://github.com/Aayush-683/yap-fc/releases/latest) &nbsp;·&nbsp; [Website](https://aayushgoel.dev/yap-fc) &nbsp;·&nbsp; [How it works](#how-it-works)
+
+<br>
+
+<img src="docs/screenshot.png" width="320" alt="The yap-fc tray app: status, connect card, voice and call settings">
+
+</div>
+
+<br>
+
+Yet Another Phone-bridge For Claude. Agents that run for ten minutes or an hour stop to ask a question, and you're not looking at the screen. A notification is easy to miss. A phone call isn't.
+
+yap-fc is a small tray app plus an MCP server. Claude rings your phone over a **free SIP account**, talks it through with you in a natural voice, and goes back to work. **Speech recognition and the voice both run on your machine**, so there's no per-minute bill and no audio goes to a speech API.
+
+## Why it feels like a call, not a bot
+
+- **It waits for you to finish.** Patience grows the longer you've been talking, so a pause to think doesn't cut you off.
+- **Talk over it and it stops.** Barge-in works like a person being interrupted.
+- **Nothing you say is lost.** Words spoken while Claude is still thinking are kept and handed to it on the next turn.
+- **No dead air.** While Claude digs into something, a short "one sec" keeps the line alive.
+- **12 voices**, with a live preview, plus your own pronunciation list for tricky words (`kubectl = cube control`).
+- **Office-safe.** Claude is told to keep calls short and never say project, client or repo names aloud.
+
+## Install
+
+1. Download the installer for your system from [**Releases**](https://github.com/Aayush-683/yap-fc/releases/latest).
+2. Make a free account at [Linphone](https://subscribe.linphone.org/) and install the Linphone app on your phone.
+3. Open yap-fc and sign in. It checks the account without ringing you. Press **Try calling me** to hear it.
+4. Press **Connect to Claude Code** (needs the `claude` CLI), then start a new Claude Code session.
+
+The first launch downloads about 500 MB of speech models, then loads the voice (about a minute). After that it lives in your tray and starts on login.
+
+| Platform | File |
+|---|---|
+| Windows | `yap-fc_x64-setup.exe` or `.msi` |
+| macOS (Apple Silicon) | `.dmg` |
+| Linux | `.AppImage` or `.deb` |
+
+> Windows is tested end to end. macOS and Linux build in CI but haven't had a live call test yet. The installers aren't code-signed, so Windows SmartScreen and macOS Gatekeeper warn on first open. Issues and logs are welcome.
 
 ## How it works
 
 ```
-Claude Code ──MCP──▶ yap-fc-mcp ──HTTP (127.0.0.1)──▶ yap-fc tray app ──SIP/SRTP──▶ your phone
-                                                       Whisper + Kokoro, local
+Claude Code ──MCP──▶ yap-fc-mcp ──127.0.0.1──▶ yap-fc tray app ──SIP/SRTP──▶ your phone
+                                               Whisper in · Kokoro out
 ```
 
-- The tray app starts at login, holds the SIP registration and the speech models.
-- `yap-fc-mcp` gives Claude four tools: `call_start`, `converse`, `say`, `call_end`.
-- If you talk while Claude is thinking, your words are kept. If you talk over it, it stops.
-- Claude says a short filler ("one sec") while it digs, so the line is never silent.
+- **`yap-fc-mcp`** gives Claude four tools: `call_start`, `converse`, `say`, `call_end`, and instructions for when to use them (a finished long task, a blocker, a decision. Never for quick answers).
+- **The tray app** holds the SIP registration and the speech models, and only listens on `127.0.0.1` behind a per-install token.
+- **Speech:** [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) running Whisper (base.en) for listening, Kokoro for the voice, and Silero for voice-activity detection.
 
-## Install
-
-1. Download the installer for your OS from Releases and run it.
-2. Create a free SIP account at [linphone.org](https://subscribe.linphone.org/) and install the Linphone app on your phone.
-3. Open yap-fc, sign in with the SIP username and password, then press **Try calling me**.
-4. Press **Connect to Claude Code** (needs the `claude` CLI), then start a new Claude Code session.
-
-First start downloads about 500 MB of speech models into your app data folder and then takes about a minute to load the voice.
+Right-click the tray icon to **Open**, **Pause calls** or **Quit**. Pausing makes Claude leave a text update instead of ringing.
 
 ## Build from source
 
 Needs Rust stable. On Linux also: `libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libsecret-1-dev`.
 
-```
+```bash
 cargo build --release --manifest-path engine/Cargo.toml --bin mcp
 cd app && cargo build --release
 ```
 
-Installers: `cargo install tauri-cli --version "^2"`, copy `engine/target/release/mcp[.exe]` to `app/mcp/yap-fc-mcp[.exe]`, then `cd app && cargo tauri build --config tauri.ci.conf.json`. The release workflow does exactly this.
+To build installers: `cargo install tauri-cli --version "^2"`, copy `engine/target/release/mcp[.exe]` to `app/mcp/yap-fc-mcp[.exe]`, then `cd app && cargo tauri build --config tauri.ci.conf.json`. The [release workflow](.github/workflows/release.yml) does exactly this on every `v*` tag.
 
-## Settings
+Environment knobs: `YAPFC_MODELS` (models folder), `YAPFC_FILLER=0` (turn off the automatic "one sec" fillers).
 
-Voice, barge-in, soft (phone-band) audio, start on login and the models folder are in the app. Environment knobs: `YAPFC_MODELS` (models folder), `YAPFC_FILLER=0` (turn off auto fillers).
+## Roadmap
 
-## Status
-
-Windows is tested end to end. macOS and Linux compile in CI but have had no live call test yet.
+- [ ] Code-signed installers
+- [ ] Live-tested macOS and Linux
+- [ ] Intel macOS build
 
 ## License
 
-MIT. See `LICENSE`.
+MIT, see [LICENSE](LICENSE). Made by [Aayush Goel](https://aayushgoel.dev).
