@@ -71,6 +71,8 @@ struct Shared {
     status: Mutex<String>,
     busy: std::sync::atomic::AtomicBool, // engine loading or running
     paused: std::sync::atomic::AtomicBool, // the tray's Pause
+    updating: std::sync::atomic::AtomicBool, // an update is installing
+    update: Mutex<Option<String>>, // version found by the last check, waiting for the user
     tray: Mutex<Option<TrayUi>>,
 }
 
@@ -157,6 +159,10 @@ fn refresh_tray(sh: &Shared) {
     } else {
         (msg, voice_ready)
     };
+    let text = match sh.update.lock().unwrap().as_deref() {
+        Some(v) => format!("{text} (update {v} available)"),
+        None => text,
+    };
     if let Some(t) = sh.tray.lock().unwrap().as_ref() {
         let _ = t.icon.set_icon(Some(if all_good { t.color.clone() } else { t.grey.clone() }));
         let _ = t.icon.set_tooltip(Some(format!("yap-fc: {text}")));
@@ -218,6 +224,15 @@ fn start_engine(handle: AppHandle) {
         let app = App::new(cfg, speech, token);
         *sh.app.lock().unwrap() = Some(app.clone());
         app.paused.store(sh.paused.load(SeqCst), SeqCst);
+        *app.update.write().unwrap() = sh.update.lock().unwrap().clone();
+        let h = handle.clone();
+        *app.installer.write().unwrap() = Some(Arc::new(move || {
+            let h = h.clone();
+            tauri::async_runtime::spawn(async move {
+                let r = do_install(h).await;
+                tracing::info!("install from MCP: {r:?}");
+            });
+        }));
         apply(&sh, &s);
         set_status(&sh, "Ready. Claude can call you.");
         if let Err(e) = serve(app, "7788").await {
@@ -232,6 +247,8 @@ struct View {
     has_password: bool,
     status: String,
     connected: bool,
+    version: String,
+    update: Option<String>,
     voices: Vec<(&'static str, i32)>,
 }
 
@@ -244,13 +261,68 @@ fn claude_connected() -> bool {
         .is_some_and(|v| v["mcpServers"]["yap-fc"].is_object())
 }
 
+/// Remembers a found update for the window, the tray and the MCP.
+fn set_update(sh: &Shared, v: Option<String>) {
+    *sh.update.lock().unwrap() = v.clone();
+    if let Some(a) = sh.app.lock().unwrap().as_ref() {
+        *a.update.write().unwrap() = v;
+    }
+    refresh_tray(sh);
+}
+
+/// Looks for a signed update. It never installs by itself.
+async fn check_for_update(handle: &AppHandle) -> Result<Option<String>, String> {
+    use tauri_plugin_updater::UpdaterExt;
+    let found = handle.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
+    let v = found.map(|u| u.version);
+    set_update(&handle.state::<Shared>(), v.clone());
+    Ok(v)
+}
+
+/// Downloads, verifies and installs the update, then restarts. Runs only on the user's say-so
+/// (the Update button) or when Claude calls the MCP `update` tool at their request.
+async fn do_install(handle: AppHandle) -> Result<String, String> {
+    use tauri_plugin_updater::UpdaterExt;
+    let sh = handle.state::<Shared>();
+    if sh.updating.swap(true, SeqCst) {
+        return Ok("An update is already installing.".into());
+    }
+    let res: Result<String, String> = async {
+        let found = handle.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
+        let Some(update) = found else { return Ok("You're on the latest version.".to_string()) };
+        update.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
+        Ok(format!("Updated to {}. Restarting...", update.version))
+    }
+    .await;
+    sh.updating.store(false, SeqCst);
+    if res.as_ref().is_ok_and(|m| m.starts_with("Updated")) {
+        handle.restart();
+    }
+    res
+}
+
 #[tauri::command]
-fn get_settings(sh: State<Shared>) -> View {
+async fn check_update(handle: AppHandle) -> Result<String, String> {
+    Ok(match check_for_update(&handle).await? {
+        Some(v) => format!("Version {v} is available."),
+        None => "You're on the latest version.".to_string(),
+    })
+}
+
+#[tauri::command]
+async fn install_update(handle: AppHandle) -> Result<String, String> {
+    do_install(handle).await
+}
+
+#[tauri::command]
+fn get_settings(handle: AppHandle, sh: State<Shared>) -> View {
     View {
         settings: sh.settings.lock().unwrap().clone(),
         has_password: password().is_some(),
         status: sh.status.lock().unwrap().clone(),
         connected: claude_connected(),
+        version: handle.package_info().version.to_string(),
+        update: sh.update.lock().unwrap().clone(),
         voices: VOICES.to_vec(),
     }
 }
@@ -389,9 +461,10 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show_main(app)))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
-        .manage(Shared { settings: Mutex::new(load_settings()), app: Mutex::new(None), status: Mutex::new(String::new()), busy: Default::default(), paused: Default::default(), tray: Default::default() })
-        .invoke_handler(tauri::generate_handler![get_settings, save_settings, test_call, pick_folder, connect_claude, preview_voice, verify_account])
+        .manage(Shared { settings: Mutex::new(load_settings()), app: Mutex::new(None), status: Mutex::new(String::new()), busy: Default::default(), paused: Default::default(), updating: Default::default(), update: Default::default(), tray: Default::default() })
+        .invoke_handler(tauri::generate_handler![get_settings, save_settings, test_call, pick_folder, connect_claude, check_update, install_update, preview_voice, verify_account])
         .setup(move |app| {
             // first launch: show the window (there is nothing to run yet) and turn start-on-login on
             let show = !hidden || first_run;
@@ -445,6 +518,18 @@ fn main() {
                 loop {
                     tokio::time::sleep(std::time::Duration::from_secs(10)).await;
                     refresh_tray(&h.state::<Shared>());
+                }
+            });
+            // look for an update shortly after launch, then every 3 hours; installing stays manual
+            let h = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(90)).await;
+                loop {
+                    match check_for_update(&h).await {
+                        Ok(v) => tracing::info!("update check: {v:?}"),
+                        Err(e) => tracing::warn!("update check failed: {e}"),
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(3 * 3600)).await;
                 }
             });
             apply(&sh, &sh.settings.lock().unwrap().clone());

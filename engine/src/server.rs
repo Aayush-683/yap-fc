@@ -25,11 +25,18 @@ pub struct App {
     call: Mutex<Option<Call>>, // one phone line: one call at a time
     gen: AtomicU64,            // bumped by every request, so a pending filler knows it was overtaken
     pub paused: AtomicBool,    // the tray's Pause: no new calls while set
+    pub update: std::sync::RwLock<Option<String>>, // version waiting to install, set by the tray app
+    pub installer: std::sync::RwLock<Option<Arc<dyn Fn() + Send + Sync>>>, // starts that install
 }
 
 impl App {
+    /// True while a call is up (or being set up); the updater waits for it to end.
+    pub fn in_call(&self) -> bool {
+        self.call.try_lock().map_or(true, |c| c.is_some())
+    }
+
     pub fn new(cfg: SipConfig, speech: Arc<Speech>, token: String) -> Arc<Self> {
-        Arc::new(Self { cfg: std::sync::RwLock::new(cfg), speech, token, call: Mutex::new(None), gen: AtomicU64::new(0), paused: AtomicBool::new(false) })
+        Arc::new(Self { cfg: std::sync::RwLock::new(cfg), speech, token, call: Mutex::new(None), gen: AtomicU64::new(0), paused: AtomicBool::new(false), update: Default::default(), installer: Default::default() })
     }
 
     /// The app's "test call": speak, hear one reply, say goodbye and hang up.
@@ -141,12 +148,37 @@ async fn run_start(app: &Arc<App>, text: &str) -> String {
     out
 }
 
+/// Appended to call results (never mid-call) so Claude tells the user in chat, not on the phone.
+fn update_note(app: &App) -> String {
+    match app.update.read().unwrap().as_deref() {
+        Some(v) => format!("\n[UPDATE AVAILABLE] yap-fc {v} is ready. In your next chat reply (text only, never say it on the call) tell the user they can update from the yap-fc window. Call the `update` tool only if they ask you to."),
+        None => String::new(),
+    }
+}
+
+async fn update(State(app): State<Arc<App>>, h: HeaderMap) -> Res {
+    authed(&app, &h)?;
+    let Some(v) = app.update.read().unwrap().clone() else { return Ok("[NO UPDATE] yap-fc is already up to date.".into()) };
+    if app.in_call() {
+        return Ok("[BUSY] a call is active. Ask again after call_end.".into());
+    }
+    let go = app.installer.read().unwrap().clone();
+    match go {
+        Some(go) => {
+            go();
+            Ok(format!("[UPDATING] installing yap-fc {v}. The tray app restarts, so wait about a minute before the next call_start."))
+        }
+        None => Ok("[ERROR] the updater isn't ready yet, try again in a minute.".into()),
+    }
+}
+
 async fn call_start(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>) -> Res {
     authed(&app, &h)?;
     if app.paused.load(SeqCst) {
         return Ok("[PAUSED] the user paused calls from the tray. Do not retry; leave a text update and wait.".into());
     }
-    Ok(run_start(&app, &r.text).await)
+    let out = run_start(&app, &r.text).await;
+    Ok(format!("{out}{}", update_note(&app)))
 }
 
 async fn converse(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>) -> Res {
@@ -192,7 +224,8 @@ async fn run_end(app: &App, text: &str) -> String {
 
 async fn call_end(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>) -> Res {
     authed(&app, &h)?;
-    Ok(run_end(&app, &r.text).await)
+    let out = run_end(&app, &r.text).await;
+    Ok(format!("{out}{}", update_note(&app)))
 }
 
 async fn status(State(app): State<Arc<App>>, h: HeaderMap) -> Res {
@@ -207,6 +240,7 @@ pub async fn serve(app: Arc<App>, port: &str) -> Result<()> {
         .route("/converse", post(converse))
         .route("/say", post(say_only))
         .route("/call_end", post(call_end))
+        .route("/update", post(update))
         .route("/status", get(status))
         .with_state(app);
     let l = tokio::net::TcpListener::bind(format!("127.0.0.1:{port}")).await?;

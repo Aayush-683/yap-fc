@@ -15,7 +15,7 @@ means they interrupted: answer what they said, do not repeat yourself. \
 WHEN YOU MUST LOOK SOMETHING UP OR THINK HARD: plain replies need no filler, just answer with converse. But if you must dig (a file, git, a command, real thought), your FIRST action, before any other tool call or long thinking, is the `say` tool with a short filler such as \"let me look into that\", \"one sec, checking\" or \"hmm, good question\". `say` returns instantly and does not wait for a reply, so call it in the same turn as the lookup. Do the lookup in the BACKGROUND: a quick one (git branch, git status, one file) as a Bash command with run_in_background; real digging as a read-only background agent on the cheapest model (Haiku, e.g. the `search` agent), never the main thread. If it takes over ten seconds, `say` \"still on it\". When you have the answer, deliver it with converse in one or two sentences. Do edits, commits and anything risky after the call or only on their explicit say-so, never silently mid-call. Do notes and side work after hanging up.";
 
 /// Sent in the MCP handshake, so every session that has this server knows when to call without being asked.
-const INSTRUCTIONS: &str = "yap-fc lets you phone the user. Use it on your own initiative, nobody has to ask. Call when a long task (about ten minutes or more, or anything run as a background job) has finished and the user may be away: say it is done and ask what is next, for example whether to open a pull request, or to commit and push if the branch is not production. Call when you are blocked or need a decision only the user can make. Do not call for quick answers, progress updates, or while the user is actively chatting with you. One call per finished task. The user is often in an office: keep calls to one or two short sentences in a relaxed tone, and never say project, client, repository or secret names aloud, say the task or the build instead. After [NO ANSWER] do not retry; leave a text update and wait.";
+const INSTRUCTIONS: &str = "yap-fc lets you phone the user. Use it on your own initiative, nobody has to ask. Call when a long task (about ten minutes or more, or anything run as a background job) has finished and the user may be away: say it is done and ask what is next, for example whether to open a pull request, or to commit and push if the branch is not production. Call when you are blocked or need a decision only the user can make. Do not call for quick answers, progress updates, or while the user is actively chatting with you. One call per finished task. The user is often in an office: keep calls to one or two short sentences in a relaxed tone, and never say project, client, repository or secret names aloud, say the task or the build instead. After [NO ANSWER] do not retry; leave a text update and wait. If a result contains [UPDATE AVAILABLE], tell the user in your chat reply (text only, never on the call) that yap-fc can be updated from its window; call the update tool only if they ask you to.";
 
 fn tools() -> Value {
     let text = |d: &str| json!({"type": "object", "properties": {"text": {"type": "string", "description": d}}, "required": ["text"]});
@@ -34,6 +34,11 @@ fn tools() -> Value {
             "name": "say",
             "description": format!("Speak a short filler on the active call and return immediately, without waiting for a reply. Use it FIRST, in the same turn, whenever you are about to look something up or think hard, so the line is never silent. {SPEECH_RULES}"),
             "inputSchema": text("A short filler, e.g. \"let me look into that\".")
+        },
+        {
+            "name": "update",
+            "description": "Install the pending yap-fc update and restart the tray app. Only when a result said [UPDATE AVAILABLE] and the user asked you to update. Refuses during a call. After it, wait about a minute before the next call_start.",
+            "inputSchema": {"type": "object", "properties": {}}
         },
         {
             "name": "call_end",
@@ -75,7 +80,7 @@ fn handle(msg: &Value) -> Option<Value> {
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(Value::Null);
-            if !["call_start", "converse", "say", "call_end"].contains(&name) {
+            if !["call_start", "converse", "say", "call_end", "update"].contains(&name) {
                 return Some(json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": format!("unknown tool {name}")}}));
             }
             let text = forward(name, &args);
@@ -108,7 +113,7 @@ mod tests {
         assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
         assert!(handle(&json!({"jsonrpc":"2.0","method":"notifications/initialized"})).is_none());
         let list = handle(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 4);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 5);
         let bad = handle(&json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"nope"}})).unwrap();
         assert_eq!(bad["error"]["code"], -32602);
     }

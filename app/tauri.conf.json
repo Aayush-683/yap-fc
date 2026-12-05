@@ -34,6 +34,35 @@
     "shortDescription": "Yet Another Phone-bridge For Claude",
     "longDescription": "yap-fc lets Claude Code phone you over a free SIP account and hold a real voice conversation about decisions while it keeps working. Speech recognition and the voice run fully on your machine.",
     "license": "MIT",
-    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.ico", "icons/icon.png"]
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
+    "windows": {
+      "wix": {
+        "bannerPath": "installer/wix-banner.bmp",
+        "dialogImagePath": "installer/wix-dialog.bmp"
+      },
+      "nsis": {
+        "installerIcon": "icons/icon.ico",
+        "headerImage": "installer/nsis-header.bmp",
+        "sidebarImage": "installer/nsis-sidebar.bmp"
+      }
+    },
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/Aayush-683/yap-fc/releases/latest/download/latest.json"
+      ],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQzQTAzMThFQTZGM0NDMDgKUldRSXpQT21qakdnUXc2SjZ1bzRQa3ZIM2ZqRGozS2ZOT3p3VFdQWjROTG5GdzNuWkNwN1ZSY2kK",
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

@@ -46,6 +46,9 @@ jobs:
 
       - name: Build the installer
         working-directory: app
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         run: cargo tauri build --config tauri.ci.conf.json
 
       - uses: actions/upload-artifact@v4
@@ -57,6 +60,8 @@ jobs:
             app/target/release/bundle/**/*.dmg
             app/target/release/bundle/**/*.deb
             app/target/release/bundle/**/*.AppImage
+            app/target/release/bundle/**/*.app.tar.gz
+            app/target/release/bundle/**/*.sig
 
   publish:
     needs: build
@@ -66,6 +71,7 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -75,6 +81,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # installers only: skip the AppImage build tools that land under tools/
-          mapfile -t files < <(find dist -type f ! -path '*/tools/*')
+          node .github/scripts/latest-json.mjs dist "${GITHUB_REF_NAME}" "${GITHUB_REPOSITORY}" > latest.json
+          mapfile -t files < <(find dist -type f ! -path '*/tools/*' ! -name '*.sig')
+          files+=(latest.json)
           printf '%s\n' "${files[@]}"
           gh release create "${GITHUB_REF_NAME}" "${files[@]}" --repo "${GITHUB_REPOSITORY}" --title "yap-fc ${GITHUB_REF_NAME}" --generate-notes

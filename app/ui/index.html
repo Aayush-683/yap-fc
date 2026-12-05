@@ -234,6 +234,8 @@
   .scroller.long { height: 236px; }
   .scroller.more { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 22px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 22px), transparent); }
   .scroller::-webkit-scrollbar { width: 8px; }
+  .about { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; color: var(--faint); font-size: 12px; }
+  .about #upd { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   .addrow { width: 100%; height: 36px; margin: 0 0 12px; background: none; color: var(--cream); border: 1px dashed var(--line-strong); border-radius: 10px; }
   .addrow:hover { background: rgba(255, 238, 220, .08); }
   #pron-search { margin-bottom: 10px; }
@@ -306,6 +308,13 @@
     </div>
   </header>
 
+  <section id="upd-card" hidden>
+    <div class="card done">
+      <span class="txt"><b id="upd-title">Update available</b><small>Installs, then yap-fc restarts. Calls pause for a moment.</small></span>
+      <button class="primary small" id="install-update" type="button">Update now</button>
+    </div>
+  </section>
+
   <div class="status" id="statusbox" data-state="busy" role="status" aria-live="polite">
     <i class="dot"></i><span id="status">Starting...</span><button id="test" class="primary small" type="button" disabled>Try calling me</button>
   </div>
@@ -350,6 +359,12 @@
       <input type="checkbox" id="autostart"><span class="track"></span>
     </label>
   </section>
+
+  <section class="about">
+    <span id="ver">yap-fc</span>
+    <span id="upd"></span>
+    <button class="ghost small" id="check-update" type="button">Check for updates</button>
+  </section>
 </div>
 
 </main>
@@ -369,7 +384,7 @@
 <script>
 // opened in a plain browser (design preview): fake backend. Add ?login to see the sign-in screen.
 const invoke = window.__TAURI__ ? window.__TAURI__.core.invoke : async (c) => ({
-  get_settings: { settings: { user: "your-username", domain: "sip.linphone.org", callee: "", display_name: "Claude", voice: 18, barge_in: true, soft: true, autostart: true, models_dir: "", pronunciations: "" }, has_password: !location.search.includes("login"), connected: location.search.includes("connected"), status: "Ready. Claude can call you.", voices: [["am_puck (default, playful)", 18], ["am_adam", 11], ["am_echo", 12], ["am_eric", 13], ["am_fenrir", 14], ["am_liam", 15], ["am_michael", 16], ["am_onyx", 17], ["af_heart", 3], ["af_bella", 2], ["bm_daniel", 24], ["bm_george", 26]] },
+  get_settings: { settings: { user: "your-username", domain: "sip.linphone.org", callee: "", display_name: "Claude", voice: 18, barge_in: true, soft: true, autostart: true, models_dir: "", pronunciations: "" }, has_password: !location.search.includes("login"), connected: location.search.includes("connected"), version: "0.1.0", status: "Ready. Claude can call you.", voices: [["am_puck (default, playful)", 18], ["am_adam", 11], ["am_echo", 12], ["am_eric", 13], ["am_fenrir", 14], ["am_liam", 15], ["am_michael", 16], ["am_onyx", 17], ["af_heart", 3], ["af_bella", 2], ["bm_daniel", 24], ["bm_george", 26]] },
 }[c] ?? null);
 const $ = (id) => document.getElementById(id);
 const textIds = ["user", "domain", "callee", "display_name", "models_dir", "pronunciations"];
@@ -454,6 +469,9 @@ async function refresh() {
   $("cc-title").textContent = v.connected ? "Connected to Claude Code" : "Connect Claude Code";
   $("cc-sub").textContent = v.connected ? "New Claude Code sessions can phone you." : "Lets Claude phone you. Start a new session after.";
   $("connect").textContent = v.connected ? "Reconnect" : "Connect";
+  $("ver").textContent = "yap-fc v" + v.version;
+  $("upd-card").hidden = !v.update;
+  if (v.update) $("upd-title").textContent = "Update available: v" + v.update;
   const pct = /^downloading.*?(\d+)%/i.exec(v.status);
   if (pct) $("statusbox").style.setProperty("--p", pct[1]); else $("statusbox").style.removeProperty("--p");
   $("statusbox").dataset.state = ready && v.connected ? "ok" : /^(loading|starting|downloading)/i.test(v.status) ? "busy" : "warn";
@@ -587,6 +605,24 @@ $("pron-add").onclick = () => {
   renderPron();
   $("pron-rows").scrollTop = 0;
   $("pron-rows").firstElementChild.querySelector(".pw").focus();
+};
+$("check-update").onclick = async () => {
+  const b = $("check-update");
+  b.disabled = true;
+  b.textContent = "Checking...";
+  $("upd").textContent = "";
+  try { $("upd").textContent = (await invoke("check_update")) || "Up to date."; }
+  catch (e) { $("upd").textContent = "Couldn't check: " + e; }
+  b.textContent = "Check for updates";
+  b.disabled = false;
+};
+$("install-update").onclick = async () => {
+  const b = $("install-update");
+  b.disabled = true;
+  b.textContent = "Updating...";
+  say("Downloading the update. yap-fc restarts when it's done.", "wait");
+  try { say((await invoke("install_update")) || "Done.", "ok"); }
+  catch (e) { say("Update failed: " + e, "bad"); b.disabled = false; b.textContent = "Update now"; }
 };
 $("browse").onclick = async () => {
   const p = await invoke("pick_folder");
