@@ -168,7 +168,8 @@
   summary::after { content: ""; width: 9px; height: 9px; border-right: 2px solid var(--faint); border-bottom: 2px solid var(--faint); transform: rotate(45deg) translate(-2px, -2px); transition: transform .25s var(--ease); }
   details[open] summary::after { transform: rotate(-135deg) translate(-2px, -2px); }
   details.fold { margin-bottom: 26px; padding: 0 14px; border: 1px solid var(--line); border-radius: 14px; background: rgba(255, 238, 220, .04); }
-  details.fold summary { padding: 14px 0; }
+  details.fold summary { padding: 14px 0; cursor: default; list-style: none; }
+  details.fold summary::after { display: none; }
   details.fold summary:focus-visible { outline: none; }
   details.fold:has(summary:focus-visible) { border-color: rgba(232, 137, 74, .6); }
   details.fold[open] summary { border-bottom: 1px solid var(--line); margin-bottom: 14px; }
@@ -273,9 +274,33 @@
       <em class="hint" id="pwnote"></em>
     </label>
   </section>
+  <div id="opts" hidden>
+  <section>
+    <h2>Calls</h2>
+    <label class="toggle">
+      <span class="txt"><b>HD voice</b><small>Clearer 16 kHz sound (G.722). Needs G.722 switched on in your SIP app: in Linphone, Settings &rarr; Calls &rarr; Audio codecs. If it isn't, calls stay at normal quality.</small></span>
+      <input type="checkbox" id="wide"><span class="track"></span>
+    </label>
+    <label class="toggle">
+      <span class="txt"><b>Let me interrupt</b><small>Talk over Claude and it stops. Turn off on speakerphone.</small></span>
+      <input type="checkbox" id="barge_in"><span class="track"></span>
+    </label>
+    <label class="toggle">
+      <span class="txt"><b>Softer voice</b><small>Rolls off the harsh highs for a warmer sound. Normal quality only.</small></span>
+      <input type="checkbox" id="soft"><span class="track"></span>
+    </label>
+  </section>
+  <section>
+    <h2>General</h2>
+    <label class="toggle">
+      <span class="txt"><b>Start when I log in</b><small>Runs quietly in the tray so Claude can always reach you.</small></span>
+      <input type="checkbox" id="autostart"><span class="track"></span>
+    </label>
+  </section>
+  </div>
   <section>
     <details id="more">
-      <summary>More options<small>domain, caller, models</small></summary>
+      <summary>Advanced<small>domain, caller, models</small></summary>
       <div class="adv">
         <label class="field"><span>SIP domain</span>
           <input type="text" id="domain" spellcheck="false">
@@ -324,9 +349,13 @@
       <span class="txt"><b id="cc-title">Connect Claude Code</b><small id="cc-sub">Lets Claude phone you. Start a new session after.</small></span>
       <button class="primary small" id="connect" type="button">Connect</button>
     </div>
+    <div class="card done" id="pause-card" style="margin-top:10px">
+      <span class="txt"><b id="pause-title">Calls are on</b><small id="pause-sub">Claude can phone you.</small></span>
+      <button class="ghost small" id="pause" type="button">Pause</button>
+    </div>
   </section>
 
-  <details class="fold" id="voice-fold">
+  <details class="fold" id="voice-fold" open>
     <summary>Voice &amp; pronunciation<small id="voice-now"></small></summary>
   <section>
     <h2>Voice <span style="text-transform:none;letter-spacing:0;font-weight:400">&middot; tap one to hear it</span></h2>
@@ -343,22 +372,6 @@
     <input type="hidden" id="pronunciations">
   </section>
   </details>
-
-  <section>
-    <h2>During calls</h2>
-    <label class="toggle">
-      <span class="txt"><b>Let me interrupt</b><small>Talk over Claude and it stops. Turn off on speakerphone.</small></span>
-      <input type="checkbox" id="barge_in"><span class="track"></span>
-    </label>
-    <label class="toggle">
-      <span class="txt"><b>Softer voice</b><small>Rolls off the harsh highs for a warmer sound.</small></span>
-      <input type="checkbox" id="soft"><span class="track"></span>
-    </label>
-    <label class="toggle">
-      <span class="txt"><b>Start when I log in</b><small>Runs quietly in the tray so Claude can always reach you.</small></span>
-      <input type="checkbox" id="autostart"><span class="track"></span>
-    </label>
-  </section>
 
   <section class="about">
     <span id="ver">yap-fc</span>
@@ -377,18 +390,18 @@
   </div>
   <div class="btns grp" id="f-main" hidden>
     <button id="save" class="primary">Save</button>
-    <button id="edit-account" class="ghost" type="button">Account settings</button>
+    <button id="edit-account" class="ghost" type="button">Settings</button>
   </div>
 </footer>
 
 <script>
 // opened in a plain browser (design preview): fake backend. Add ?login to see the sign-in screen.
 const invoke = window.__TAURI__ ? window.__TAURI__.core.invoke : async (c) => ({
-  get_settings: { settings: { user: "your-username", domain: "sip.linphone.org", callee: "", display_name: "Claude", voice: 18, barge_in: true, soft: true, autostart: true, models_dir: "", pronunciations: "" }, has_password: !location.search.includes("login"), connected: location.search.includes("connected"), version: "0.1.0", status: "Ready. Claude can call you.", voices: [["am_puck (default, playful)", 18], ["am_adam", 11], ["am_echo", 12], ["am_eric", 13], ["am_fenrir", 14], ["am_liam", 15], ["am_michael", 16], ["am_onyx", 17], ["af_heart", 3], ["af_bella", 2], ["bm_daniel", 24], ["bm_george", 26]] },
+  get_settings: { settings: { user: "your-username", domain: "sip.linphone.org", callee: "", display_name: "Claude", voice: 18, wide: true, barge_in: true, soft: true, autostart: true, models_dir: "", pronunciations: "" }, has_password: !location.search.includes("login"), connected: location.search.includes("connected"), version: "0.1.0", status: "Ready. Claude can call you.", voices: [["am_puck (default, playful)", 18], ["am_adam", 11], ["am_echo", 12], ["am_eric", 13], ["am_fenrir", 14], ["am_liam", 15], ["am_michael", 16], ["am_onyx", 17], ["af_heart", 3], ["af_bella", 2], ["bm_daniel", 24], ["bm_george", 26]] },
 }[c] ?? null);
 const $ = (id) => document.getElementById(id);
 const textIds = ["user", "domain", "callee", "display_name", "models_dir", "pronunciations"];
-const boolIds = ["barge_in", "soft", "autostart"];
+const boolIds = ["wide", "barge_in", "soft", "autostart"];
 let loaded = false, routed = false, hasPw = false, calling = false;
 let voices = [], playing = 0, waiting = 0;
 
@@ -411,8 +424,9 @@ function go(screen, editing) {
   if (screen === "login") {
     $("back").hidden = !editing;
     $("signin").textContent = editing ? "Verify and save" : "Sign in";
-    $("login-sub").textContent = editing ? "Account settings" : "Sign in with your free Linphone SIP account. yap-fc uses it to phone you.";
-    $("more").open = !!editing;
+    $("opts").hidden = !editing;
+    $("login-sub").textContent = editing ? "Settings" : "Sign in with your free Linphone SIP account. yap-fc uses it to phone you.";
+    $("more").open = false;
   }
   say("");
   window.scrollTo(0, 0);
@@ -469,6 +483,10 @@ async function refresh() {
   $("cc-title").textContent = v.connected ? "Connected to Claude Code" : "Connect Claude Code";
   $("cc-sub").textContent = v.connected ? "New Claude Code sessions can phone you." : "Lets Claude phone you. Start a new session after.";
   $("connect").textContent = v.connected ? "Reconnect" : "Connect";
+  $("pause-card").classList.toggle("done", !v.paused);
+  $("pause-title").textContent = v.paused ? "Calls are paused" : "Calls are on";
+  $("pause-sub").textContent = v.paused ? "Claude can't phone you until you resume." : "Claude can phone you.";
+  $("pause").textContent = v.paused ? "Resume" : "Pause";
   $("ver").textContent = "yap-fc v" + v.version;
   $("upd-card").hidden = !v.update;
   if (v.update) $("upd-title").textContent = "Update available: v" + v.update;
@@ -519,6 +537,8 @@ $("signin").onclick = async () => {
 };
 $("back").onclick = () => go("main");
 $("edit-account").onclick = () => go("login", true);
+$("pause").onclick = async () => { await invoke("toggle_calls"); await refresh(); };
+$("voice-fold").querySelector("summary").onclick = (e) => e.preventDefault(); // voice stays open
 $("connect").onclick = async () => {
   $("connect").disabled = true;
   say("Connecting...", "wait");

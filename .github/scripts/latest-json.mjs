@@ -15,6 +15,8 @@ const files = [];
 // the file the updater downloads, per platform; its .sig sits beside it
 const want = {
   "windows-x86_64": (f) => /[\\/]nsis[\\/].*-setup\.exe$/.test(f),
+  // MSI installs update through the MSI, so Windows never sees two installers for one app
+  "windows-x86_64-msi": (f) => /[\\/]msi[\\/].*\.msi$/.test(f),
   "darwin-aarch64": (f) => /\.app\.tar\.gz$/.test(f),
   "linux-x86_64": (f) => /[\\/]appimage[\\/][^\\/]+\.AppImage$/.test(f),
 };

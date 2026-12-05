@@ -1,5 +1,6 @@
 //! One phone call: SIP (rsipstack) + SDES-SRTP media (rustrtc) + half-duplex turn taking.
-use crate::speech::{f32_to_ulaw, new_vad, resample, ulaw_to_f32, Models, Stt, Tts, Upsampler};
+use crate::codec::{g722_encode, Wire, WireDecoder};
+use crate::speech::{f32_to_ulaw, new_vad, resample, Models, Stt, Tts};
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
 use rsipstack::dialog::authenticate::Credential;
@@ -28,6 +29,24 @@ const FRAME: usize = 160; // 20 ms
 const TAIL_MUTE: Duration = Duration::from_millis(300);
 const WAIT_FOR_SPEECH: Duration = Duration::from_secs(20);
 const MAX_LISTEN: Duration = Duration::from_secs(90);
+const MIN_PATIENCE_MS: f32 = 800.0; // quiet after a segment before we take it as their whole turn
+const UNFINISHED_WAIT: Duration = Duration::from_millis(1500); // extra wait when the sentence trails off
+
+/// True when the text ends mid-sentence: a trailing "...", comma or dash, or a word that never ends a sentence.
+fn unfinished(text: &str) -> bool {
+    let t = text.trim();
+    if t.ends_with("...") || t.ends_with('…') || t.ends_with(',') || t.ends_with('-') {
+        return true;
+    }
+    // only words that cannot end a sentence ("it", "you", "so", "that" can, so they are left out)
+    const DANGLING: [&str; 30] = [
+        "a", "an", "the", "in", "on", "at", "to", "of", "and", "or", "but", "if", "with", "for", "from", "i", "i'll", "i'm", "my",
+        "because", "your", "as", "by", "into", "than", "um", "uh", "is", "are", "was",
+    ];
+    let last = t.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '\'').rsplit(|c: char| c.is_whitespace()).next().unwrap_or("");
+    let ended = t.ends_with('.') || t.ends_with('!') || t.ends_with('?');
+    !ended && DANGLING.contains(&last.to_lowercase().as_str())
+}
 
 const BARGE_WINDOWS: u32 = 12; // 12 x 32 ms of speech over our own voice = barge-in
 const BARGE_HIST: usize = 20; // keep ~640 ms so the start of their sentence is not lost
@@ -36,7 +55,6 @@ const BARGE_MIN_RMS: f32 = 0.008;
 /// Detects the user talking while we are speaking.
 struct Barge {
     vad: sherpa_onnx::VoiceActivityDetector,
-    up: Upsampler,
     buf: Vec<f32>,
     hist: VecDeque<Vec<f32>>,
     run: u32,
@@ -44,7 +62,7 @@ struct Barge {
 
 impl Barge {
     fn new(m: &Models) -> Result<Self> {
-        Ok(Self { vad: new_vad(m)?, up: Upsampler::default(), buf: Vec::new(), hist: VecDeque::new(), run: 0 })
+        Ok(Self { vad: new_vad(m)?, buf: Vec::new(), hist: VecDeque::new(), run: 0 })
     }
 }
 
@@ -56,6 +74,8 @@ pub struct SipConfig {
     /// Address to dial; defaults to the account's own address (rings the phone logged into it).
     pub callee: Option<String>,
     pub display_name: String,
+    /// Offer wideband G.722 (16 kHz) ahead of G.711; the phone must support it and have it enabled.
+    pub wide: bool,
 }
 
 pub struct Speech {
@@ -71,12 +91,16 @@ pub struct Call {
     out: Arc<Mutex<VecDeque<Vec<u8>>>>,
     muted: Arc<AtomicBool>,
     ended: Arc<AtomicBool>,
-    inbound: UnboundedReceiver<Vec<u8>>,
+    inbound: UnboundedReceiver<Vec<f32>>, // 16 kHz, decoded from whatever the wire carries
+    /// The codec the phone agreed to.
+    pub wire: Wire,
     speech: Arc<Speech>,
     /// True when the last `say` was cut off by the user talking over it.
     pub interrupted: bool,
     /// True when the user spoke while nobody was listening (the agent was thinking); that audio is in `carry`.
     pub spoke_in_gap: bool,
+    /// True when the last `listen` ended on what looks like an unfinished sentence.
+    pub unfinished: bool,
     /// 16 kHz audio of what the user said while interrupting; `listen` starts from it.
     carry: Vec<f32>,
     _timers: crate::perf::FastTimers, // 1 ms timers for the 20 ms audio pacing, released on drop
@@ -125,6 +149,10 @@ impl Call {
             channels: 1,
             ..Default::default()
         }];
+        if cfg.wide {
+            // G.722's RTP clock is 8000 even though it samples at 16 kHz (RFC 3551)
+            caps.audio.insert(0, AudioCapability { payload_type: 9, codec_name: "G722".into(), clock_rate: 8000, channels: 1, ..Default::default() });
+        }
         rtc.media_capabilities = Some(caps);
         let pc = PeerConnection::new(rtc);
         let (source, track, _) = sample_track(MediaKind::Audio, 64);
@@ -175,18 +203,27 @@ impl Call {
             return Err(anyhow!("call rejected: {}", resp.status_code));
         }
         let answer = String::from_utf8_lossy(resp.body()).to_string();
+        let wire = Wire::from_answer(&answer);
+        info!("call audio: {}{}", wire.name(), if cfg.wide && wire != Wire::G722 { " (the phone did not take G.722)" } else { "" });
         pc.set_remote_description(SessionDescription::parse(SdpType::Answer, &answer)?).await?;
+        // rustrtc keeps the sender's own codec name when the answer lists it, so with "9 0" it would
+        // keep stamping PCMU on G.722 bytes: pin the payload type to the codec we actually send
+        let (pt, name) = if wire == Wire::G722 { (9, "G722") } else { (0, "PCMU") };
+        if let Some(s) = pc.get_transceivers().into_iter().find(|t| t.kind() == rustrtc::MediaKind::Audio).and_then(|t| t.sender()) {
+            s.set_params(RtpCodecParameters { payload_type: pt, name: name.into(), clock_rate: RATE, channels: 1 });
+        }
 
-        // outbound: one frame per 20 ms from the queue, µ-law silence when empty (keeps RTP alive)
+        // outbound: one frame per 20 ms from the queue, silence when empty (keeps RTP alive)
         let out: Arc<Mutex<VecDeque<Vec<u8>>>> = Default::default();
         let (out2, tok2) = (out.clone(), token.clone());
+        let idle = wire.silence();
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_millis(20));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut ts: u32 = 0;
             loop {
                 tokio::select! { _ = tick.tick() => {}, _ = tok2.cancelled() => break }
-                let data = out2.lock().unwrap().pop_front().unwrap_or_else(|| vec![0xFF; FRAME]);
+                let data = out2.lock().unwrap().pop_front().unwrap_or_else(|| idle.clone());
                 let f = AudioFrame { rtp_timestamp: ts, clock_rate: RATE, data: Bytes::from(data), ..Default::default() };
                 if source.send_audio(f).is_err() {
                     break;
@@ -207,11 +244,13 @@ impl Call {
         let muted = Arc::new(AtomicBool::new(false));
         let (muted2, ended3, tok3) = (muted.clone(), ended.clone(), token.clone());
         tokio::spawn(async move {
+            let mut dec = WireDecoder::new(wire); // decode every frame, even muted ones, to keep its state
             loop {
                 tokio::select! {
                     r = rx_track.recv() => match r {
                         Ok(MediaSample::Audio(f)) => {
-                            if !muted2.load(SeqCst) && tx.send(f.data.to_vec()).is_err() { break; }
+                            let pcm = dec.decode(&f.data, f.payload_type);
+                            if !muted2.load(SeqCst) && tx.send(pcm).is_err() { break; }
                         }
                         Ok(_) => {}
                         Err(_) => { ended3.store(true, SeqCst); break; }
@@ -221,7 +260,7 @@ impl Call {
             }
         });
 
-        let call = Call { pc, dialog, token, out, muted, ended, inbound, speech, interrupted: false, spoke_in_gap: false, carry: Vec::new(), _timers: crate::perf::fast_timers() };
+        let call = Call { pc, dialog, token, out, muted, ended, inbound, wire, speech, interrupted: false, spoke_in_gap: false, unfinished: false, carry: Vec::new(), _timers: crate::perf::fast_timers() };
         tokio::time::sleep(Duration::from_millis(400)).await; // let the audio path settle
         Ok(call)
     }
@@ -234,7 +273,7 @@ impl Call {
     /// ~0.4 s. Then the unplayed audio is dropped and what they said so far goes to `carry`.
     fn poll_barge(&mut self, b: &mut Barge) -> bool {
         while let Ok(frame) = self.inbound.try_recv() {
-            b.buf.extend(b.up.push(&ulaw_to_f32(&frame)));
+            b.buf.extend(frame);
             while b.buf.len() >= 512 {
                 let w: Vec<f32> = b.buf.drain(..512).collect();
                 b.vad.accept_waveform(&w);
@@ -262,10 +301,9 @@ impl Call {
     /// Audio that arrived while nobody was listening (the agent was thinking between turns).
     /// If it holds speech it is kept for the next `listen` instead of being thrown away.
     fn stash_gap(&mut self) -> Result<()> {
-        let mut up = Upsampler::default();
         let mut audio: Vec<f32> = Vec::new();
         while let Ok(frame) = self.inbound.try_recv() {
-            audio.extend(up.push(&ulaw_to_f32(&frame)));
+            audio.extend(frame);
         }
         if audio.len() < 512 * BARGE_WINDOWS as usize {
             return Ok(());
@@ -305,9 +343,12 @@ impl Call {
             if self.is_ended() {
                 break;
             }
-            let sp = self.speech.clone();
+            let (sp, wire) = (self.speech.clone(), self.wire);
             let mut synth = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
                 let (s, rate) = sp.tts.lock().unwrap().speak(&sentence)?;
+                if wire == Wire::G722 {
+                    return Ok(g722_encode(&resample(&s, rate, 16000)));
+                }
                 // soft (default): detour via 6 kHz rolls off the harsh highs; YAPFC_SOFT=0 disables
                 let s8 = if std::env::var("YAPFC_SOFT").as_deref() == Ok("0") {
                     resample(&s, rate, RATE)
@@ -333,7 +374,7 @@ impl Call {
             let mut q = self.out.lock().unwrap();
             for c in ulaw.chunks(FRAME) {
                 let mut f = c.to_vec();
-                f.resize(FRAME, 0xFF);
+                f.resize(FRAME, if self.wire == Wire::G722 { 0 } else { 0xFF });
                 q.push_back(f);
             }
         }
@@ -357,13 +398,14 @@ impl Call {
     /// Listens for one turn. `Ok(None)` = silence.
     pub async fn listen(&mut self) -> Result<Option<String>> {
         let vad = new_vad(&self.speech.models)?;
-        let mut up = Upsampler::default();
         let mut buf: Vec<f32> = std::mem::take(&mut self.carry); // what they said while interrupting
         let (start, mut speech_seen) = (Instant::now(), None::<Instant>);
         let mut samples: Vec<f32> = Vec::new();
         // the VAD closes a segment after 0.6 s of silence; we then wait a little longer, in case they
         // were only thinking. Long explanations get more patience than a one-word answer.
         let mut quiet_since: Option<Instant> = None;
+        // when the sentence trails off ("I'll be back in a..."), wait a bit more for the rest
+        let (mut extra, mut tried, mut early) = (None::<Instant>, false, None::<(String, usize)>);
         'outer: loop {
             if self.is_ended() || start.elapsed() > MAX_LISTEN {
                 break;
@@ -376,7 +418,7 @@ impl Call {
                 Ok(None) => break,
                 Err(_) => continue,
             };
-            buf.extend(up.push(&ulaw_to_f32(&frame)));
+            buf.extend(frame);
             while buf.len() >= 512 {
                 let w: Vec<f32> = buf.drain(..512).collect();
                 vad.accept_waveform(&w);
@@ -393,14 +435,31 @@ impl Call {
                     quiet_since = Some(Instant::now());
                 } else if vad.detected() {
                     quiet_since = None; // they started again: keep listening
+                    extra = None;
                 }
             }
             if let Some(q) = quiet_since {
                 let secs = samples.len() as f32 / 16_000.0;
-                let patience = Duration::from_millis((250.0 + 120.0 * secs).clamp(250.0, 1400.0) as u64);
+                let patience = Duration::from_millis((MIN_PATIENCE_MS + 120.0 * secs).clamp(MIN_PATIENCE_MS, 1400.0) as u64);
                 if q.elapsed() >= patience {
-                    break 'outer;
+                    if tried {
+                        break 'outer;
+                    }
+                    let (sp, s) = (self.speech.clone(), samples.clone());
+                    let text = tokio::task::spawn_blocking(move || sp.stt.lock().unwrap().transcribe(&s)).await?;
+                    let trails = unfinished(&text);
+                    info!("stt (early) -> {:?}{}", text, if trails { ", sentence unfinished, waiting a bit more" } else { "" });
+                    early = Some((text, samples.len()));
+                    if !trails {
+                        break 'outer;
+                    }
+                    tried = true;
+                    quiet_since = None;
+                    extra = Some(Instant::now() + UNFINISHED_WAIT);
                 }
+            }
+            if matches!(extra, Some(x) if Instant::now() >= x) && !vad.detected() {
+                break 'outer;
             }
         }
         vad.flush();
@@ -408,13 +467,21 @@ impl Call {
             samples.extend_from_slice(seg.samples());
             vad.pop();
         }
+        self.unfinished = false;
         if samples.is_empty() {
             return Ok(None);
         }
-        let sp = self.speech.clone();
-        let t = Instant::now();
-        let text = tokio::task::spawn_blocking(move || sp.stt.lock().unwrap().transcribe(&samples)).await?;
-        info!("stt {:?} -> {:?}", t.elapsed(), text);
+        let text = match early {
+            Some((t, n)) if n == samples.len() => t, // nothing new since the early look
+            _ => {
+                let sp = self.speech.clone();
+                let t = Instant::now();
+                let text = tokio::task::spawn_blocking(move || sp.stt.lock().unwrap().transcribe(&samples)).await?;
+                info!("stt {:?} -> {:?}", t.elapsed(), text);
+                text
+            }
+        };
+        self.unfinished = unfinished(&text);
         Ok(if text.is_empty() { None } else { Some(text) })
     }
 
@@ -465,7 +532,16 @@ fn split_sentences(text: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::split_sentences;
+    use super::{split_sentences, unfinished};
+    #[test]
+    fn spots_unfinished_sentences() {
+        for t in ["I'll be back in a", "Well...", "so, I think,", "and", "I was going to"] {
+            assert!(unfinished(t), "{t}");
+        }
+        for t in ["Yeah, go ahead", "Oh yeah", "Not now.", "Deploy it", "What was that?", "I'm back."] {
+            assert!(!unfinished(t), "{t}");
+        }
+    }
     #[test]
     fn splits_and_keeps_text() {
         assert_eq!(split_sentences("Hi there. Done? Yes!"), ["Hi there.", " Done?", " Yes!"]);

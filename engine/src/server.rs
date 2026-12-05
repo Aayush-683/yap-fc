@@ -25,6 +25,7 @@ pub struct App {
     call: Mutex<Option<Call>>, // one phone line: one call at a time
     gen: AtomicU64,            // bumped by every request, so a pending filler knows it was overtaken
     pub paused: AtomicBool,    // the tray's Pause: no new calls while set
+    pub wire: std::sync::RwLock<Option<crate::codec::Wire>>, // codec of the latest call
     pub update: std::sync::RwLock<Option<String>>, // version waiting to install, set by the tray app
     pub installer: std::sync::RwLock<Option<Arc<dyn Fn() + Send + Sync>>>, // starts that install
 }
@@ -36,7 +37,7 @@ impl App {
     }
 
     pub fn new(cfg: SipConfig, speech: Arc<Speech>, token: String) -> Arc<Self> {
-        Arc::new(Self { cfg: std::sync::RwLock::new(cfg), speech, token, call: Mutex::new(None), gen: AtomicU64::new(0), paused: AtomicBool::new(false), update: Default::default(), installer: Default::default() })
+        Arc::new(Self { cfg: std::sync::RwLock::new(cfg), speech, token, call: Mutex::new(None), gen: AtomicU64::new(0), paused: AtomicBool::new(false), wire: Default::default(), update: Default::default(), installer: Default::default() })
     }
 
     /// The app's "test call": speak, hear one reply, say goodbye and hang up.
@@ -67,7 +68,7 @@ fn reply(user: Option<String>, ended: bool) -> String {
         (Some(t), true) => format!("User replied: \"{t}\" then the call ENDED."),
         (Some(t), false) => format!("User replied: \"{t}\""),
         (None, true) => "[CALL ENDED]".into(),
-        (None, false) => "[SILENCE] user said nothing; you may prompt again.".into(),
+        (None, false) => "[SILENCE] user said nothing. Do not hang up on one silence: check in once, in your own words, then wait.".into(),
     }
 }
 
@@ -85,12 +86,21 @@ async fn turn(call: &mut Call, text: &str) -> String {
     let gap = std::mem::take(&mut call.spoke_in_gap);
     match call.listen().await {
         Ok(u) => {
-            let r = reply(u, call.is_ended());
+            // something cut in but no words came out: background noise or someone else, not a hang-up
+            let noise = cut && u.is_none() && !call.is_ended();
+            let r = if noise {
+                "[INTERRUPTED] something cut in but no clear words were caught, maybe background noise or someone else in the room. Do not hang up or give up: check in naturally, in your own words, on whether now works for them, and wait for the answer.".to_string()
+            } else {
+                reply(u, call.is_ended())
+            };
             let mut pre = String::new();
             if gap {
                 pre.push_str("[user was speaking while you were thinking; their words below may answer an earlier turn] ");
             }
-            if cut {
+            if call.unfinished && !noise {
+                pre.push_str("[their sentence may be unfinished, they probably have more to say] ");
+            }
+            if cut && !noise {
                 pre.push_str("[user talked over you, your last message was cut off] ");
             }
             format!("{pre}{r}")
@@ -138,6 +148,7 @@ async fn run_start(app: &Arc<App>, text: &str) -> String {
         Ok(c) => c,
         Err(e) => return format!("[NO ANSWER] {e}. Do not retry immediately."),
     };
+    *app.wire.write().unwrap() = Some(call.wire);
     let out = turn(&mut call, text).await;
     if call.is_ended() {
         call.hangup().await;

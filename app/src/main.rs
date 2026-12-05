@@ -41,6 +41,7 @@ struct Settings {
     callee: String,
     display_name: String,
     voice: i32,
+    wide: bool,
     barge_in: bool,
     soft: bool,
     autostart: bool,
@@ -56,6 +57,7 @@ impl Default for Settings {
             callee: String::new(),
             display_name: "Claude".into(),
             voice: 18,
+            wide: true,
             barge_in: true,
             soft: true,
             autostart: true,
@@ -130,6 +132,7 @@ fn sip_cfg(s: &Settings) -> Option<SipConfig> {
         domain: s.domain.clone(),
         callee: (!s.callee.is_empty()).then(|| s.callee.clone()),
         display_name: s.display_name.clone(),
+        wide: s.wide,
     })
 }
 
@@ -168,6 +171,22 @@ fn refresh_tray(sh: &Shared) {
         let _ = t.icon.set_tooltip(Some(format!("yap-fc: {text}")));
         let _ = t.pause.set_text(if paused { "Resume calls" } else { "Pause calls" });
     }
+}
+
+/// Flips Pause/Resume (tray menu and the window share it); returns the new state.
+fn toggle_pause(sh: &Shared) -> bool {
+    let now = !sh.paused.load(SeqCst);
+    sh.paused.store(now, SeqCst);
+    if let Some(a) = sh.app.lock().unwrap().as_ref() {
+        a.paused.store(now, SeqCst);
+    }
+    refresh_tray(sh);
+    now
+}
+
+#[tauri::command]
+fn toggle_calls(sh: State<Shared>) -> bool {
+    toggle_pause(&sh)
 }
 
 fn set_status(sh: &Shared, msg: &str) {
@@ -246,6 +265,7 @@ struct View {
     settings: Settings,
     has_password: bool,
     status: String,
+    paused: bool,
     connected: bool,
     version: String,
     update: Option<String>,
@@ -320,6 +340,7 @@ fn get_settings(handle: AppHandle, sh: State<Shared>) -> View {
         settings: sh.settings.lock().unwrap().clone(),
         has_password: password().is_some(),
         status: sh.status.lock().unwrap().clone(),
+        paused: sh.paused.load(SeqCst),
         connected: claude_connected(),
         version: handle.package_info().version.to_string(),
         update: sh.update.lock().unwrap().clone(),
@@ -347,7 +368,15 @@ fn save_settings(handle: AppHandle, sh: State<Shared>, settings: Settings, passw
 #[tauri::command]
 async fn test_call(sh: State<'_, Shared>) -> Result<String, String> {
     let app = sh.app.lock().unwrap().clone().ok_or("The voice is not loaded yet.")?;
-    Ok(app.test_call("Hey, it's Claude. This is a test call from yap-fc. Can you hear me okay?").await)
+    let heard = app.test_call("Hey, it's Claude. This is a test call from yap-fc. Can you hear me okay?").await;
+    let wide = app.cfg.read().unwrap().wide;
+    let got = *app.wire.read().unwrap();
+    // HD voice is on but the phone answered with plain G.711: tell them how to fix it
+    Ok(if wide && got == Some(yapfc_engine::codec::Wire::Pcmu) {
+        format!("{heard} (Normal quality: your phone didn't use G.722. In your SIP app, turn G.722 on, e.g. Linphone: Settings > Calls > Audio codecs.)")
+    } else {
+        heard
+    })
 }
 
 /// Sign-in check: REGISTER only, nothing rings. Empty password = the stored one.
@@ -357,7 +386,7 @@ async fn verify_account(user: String, domain: String, password_new: Option<Strin
     if user.is_empty() {
         return Err("Enter your username.".into());
     }
-    let cfg = SipConfig { user, pass, domain, callee: None, display_name: String::new() };
+    let cfg = SipConfig { user, pass, domain, callee: None, display_name: String::new(), wide: false };
     yapfc_engine::call::verify_account(&cfg).await.map_err(|e| e.to_string())
 }
 
@@ -464,7 +493,7 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
         .manage(Shared { settings: Mutex::new(load_settings()), app: Mutex::new(None), status: Mutex::new(String::new()), busy: Default::default(), paused: Default::default(), updating: Default::default(), update: Default::default(), tray: Default::default() })
-        .invoke_handler(tauri::generate_handler![get_settings, save_settings, test_call, pick_folder, connect_claude, check_update, install_update, preview_voice, verify_account])
+        .invoke_handler(tauri::generate_handler![get_settings, save_settings, test_call, toggle_calls, pick_folder, connect_claude, check_update, install_update, preview_voice, verify_account])
         .setup(move |app| {
             // first launch: show the window (there is nothing to run yet) and turn start-on-login on
             let show = !hidden || first_run;
@@ -493,13 +522,7 @@ fn main() {
                 .on_menu_event(|app, e| match e.id.as_ref() {
                     "open" => show_main(app),
                     "pause" => {
-                        let sh = app.state::<Shared>();
-                        let now = !sh.paused.load(SeqCst);
-                        sh.paused.store(now, SeqCst);
-                        if let Some(a) = sh.app.lock().unwrap().as_ref() {
-                            a.paused.store(now, SeqCst);
-                        }
-                        refresh_tray(&sh);
+                        toggle_pause(&app.state::<Shared>());
                     }
                     "quit" => app.exit(0),
                     _ => {}

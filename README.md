@@ -57,6 +57,8 @@ Most ways of getting an agent to call you put a cloud voice AI, a relay server a
 3. Open yap-fc and sign in. It checks the account without ringing you. Press **Try calling me** to hear it.
 4. Press **Connect to Claude Code** (needs the `claude` CLI), then start a new Claude Code session.
 
+**HD voice (optional):** for clearer 16 kHz sound, turn on G.722 in your SIP app (Linphone: Settings > Calls > Audio codecs). yap-fc offers it first and falls back to normal phone quality if it isn't on. Switch it off in yap-fc's Settings.
+
 The first launch downloads about 500 MB of speech models, then loads the voice (about a minute). After that it lives in your tray and starts on login.
 
 | Platform | File |

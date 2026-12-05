@@ -19,6 +19,7 @@ serde_json = "1"
 ureq = { version = "2", default-features = false, features = ["json"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+audio-codec = { version = "0.4.14", default-features = false, features = ["std"] }
 
 [[bin]]
 name = "spike"

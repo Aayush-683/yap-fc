@@ -165,7 +165,9 @@ impl Tts {
     /// Same as `speak` with another speaker (voice previews).
     pub fn speak_as(&self, text: &str, sid: i32) -> Result<(Vec<f32>, u32)> {
         let text = &self.prepare(text);
-        let g = GenerationConfig { sid, speed: 1.0, ..Default::default() };
+        // pause length at commas and full stops; sherpa's default (0.2) sounds rushed at 16 kHz
+        let pause = std::env::var("YAPFC_PAUSE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.7);
+        let g = GenerationConfig { sid, speed: 1.0, silence_scale: pause, ..Default::default() };
         let a = self
             .tts
             .generate_with_config::<fn(&[f32], f32) -> bool>(text, &g, None)

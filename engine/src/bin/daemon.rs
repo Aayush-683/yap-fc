@@ -16,6 +16,7 @@ async fn main() -> Result<()> {
         domain: std::env::var("YAPFC_SIP_DOMAIN").unwrap_or("sip.linphone.org".into()),
         callee: std::env::var("YAPFC_CALLEE").ok(),
         display_name: std::env::var("YAPFC_DISPLAY_NAME").unwrap_or("Claude".into()),
+        wide: std::env::var("YAPFC_WIDE").as_deref() != Ok("0"),
     };
     let speech = load_speech(&std::env::var("YAPFC_MODELS").unwrap_or("../models".into()))?;
     let app = App::new(cfg, speech, load_or_create_token()?);

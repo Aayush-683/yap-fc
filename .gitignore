@@ -7,3 +7,4 @@ app/gen/
 *.err
 *.part
 .env
+brag-output*/
