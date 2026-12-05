@@ -16,7 +16,7 @@ A real two-way voice call when it needs a decision, or when a long task is done 
 
 <br>
 
-<img src="docs/screenshot.png" width="320" alt="The yap-fc tray app: status, connect card, voice and call settings">
+<img src="docs/app.png" width="300" alt="yap-fc main window: status, connect card, voice and call settings">&nbsp;&nbsp;<img src="docs/account.png" width="300" alt="yap-fc account settings: SIP username and password">
 
 </div>
 
@@ -50,8 +50,6 @@ The first launch downloads about 500 MB of speech models, then loads the voice (
 | macOS (Apple Silicon) | `.dmg` |
 | Linux | `.AppImage` or `.deb` |
 
-> Windows is tested end to end. macOS and Linux build in CI but haven't had a live call test yet. The installers aren't code-signed, so Windows SmartScreen and macOS Gatekeeper warn on first open. Issues and logs are welcome.
-
 ## How it works
 
 ```
@@ -59,7 +57,7 @@ Claude Code ──MCP──▶ yap-fc-mcp ──127.0.0.1──▶ yap-fc tray a
                                                Whisper in · Kokoro out
 ```
 
-- **`yap-fc-mcp`** gives Claude four tools: `call_start`, `converse`, `say`, `call_end`, and instructions for when to use them (a finished long task, a blocker, a decision. Never for quick answers).
+- **`yap-fc-mcp`** gives Claude five tools: `call_start`, `converse`, `say`, `update`, `call_end`, and instructions for when to use them (a finished long task, a blocker, a decision. Never for quick answers).
 - **The tray app** holds the SIP registration and the speech models, and only listens on `127.0.0.1` behind a per-install token.
 - **Speech:** [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) running Whisper (base.en) for listening, Kokoro for the voice, and Silero for voice-activity detection.
 
@@ -81,7 +79,7 @@ Environment knobs: `YAPFC_MODELS` (models folder), `YAPFC_FILLER=0` (turn off th
 ## Roadmap
 
 - [ ] Code-signed installers
-- [ ] Live-tested macOS and Linux
+- [ ] macOS and Linux live testing (in progress)
 - [ ] Intel macOS build
 
 ## License
