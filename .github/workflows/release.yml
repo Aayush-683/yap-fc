@@ -74,5 +74,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          find dist -type f
-          gh release create "${GITHUB_REF_NAME}" dist/* --repo "${GITHUB_REPOSITORY}" --title "yap-fc ${GITHUB_REF_NAME}" --generate-notes
+          # installers only: skip the AppImage build tools that land under tools/
+          mapfile -t files < <(find dist -type f ! -path '*/tools/*')
+          printf '%s\n' "${files[@]}"
+          gh release create "${GITHUB_REF_NAME}" "${files[@]}" --repo "${GITHUB_REPOSITORY}" --title "yap-fc ${GITHUB_REF_NAME}" --generate-notes
