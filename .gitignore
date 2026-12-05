@@ -1,0 +1,9 @@
+target/
+models/
+app/mcp/
+app/gen/
+*.wav
+*.log
+*.err
+*.part
+.env
