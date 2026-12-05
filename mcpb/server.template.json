@@ -1,0 +1,17 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.Aayush-683/yap-fc",
+  "title": "yap-fc",
+  "description": "Claude Code phones you for decisions and finished tasks. Free SIP, speech runs locally.",
+  "repository": { "url": "https://github.com/Aayush-683/yap-fc", "source": "github" },
+  "websiteUrl": "https://aayushgoel.dev/yap-fc",
+  "version": "__VERSION__",
+  "packages": [
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/Aayush-683/yap-fc/releases/download/v__VERSION__/yap-fc.mcpb",
+      "fileSha256": "__SHA256__",
+      "transport": { "type": "stdio" }
+    }
+  ]
+}

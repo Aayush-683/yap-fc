@@ -41,6 +41,21 @@ jobs:
             cp engine/target/release/mcp app/mcp/yap-fc-mcp
           fi
 
+      - name: Keep the MCP binary for the .mcpb bundle
+        shell: bash
+        run: |
+          mkdir -p mcp-out
+          case "$RUNNER_OS" in
+            Windows) cp app/mcp/yap-fc-mcp.exe mcp-out/yap-fc-mcp.exe ;;
+            macOS) cp app/mcp/yap-fc-mcp mcp-out/yap-fc-mcp-darwin ;;
+            Linux) cp app/mcp/yap-fc-mcp mcp-out/yap-fc-mcp-linux ;;
+          esac
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mcp-${{ matrix.os }}
+          path: mcp-out/*
+
       - name: Install the Tauri CLI
         run: cargo install tauri-cli --version "^2" --locked
 
@@ -74,8 +89,26 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
+          pattern: yap-fc-*
           path: dist
           merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: mcp-*
+          path: mcp-bin
+          merge-multiple: true
+      - name: Build the .mcpb bundle and registry file
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          mkdir -p bundle/server
+          cp mcp-bin/* bundle/server/
+          chmod +x bundle/server/*
+          cp app/icons/icon.png bundle/icon.png
+          sed "s/\"version\": \"0.0.0\"/\"version\": \"${VERSION}\"/" mcpb/manifest.json > bundle/manifest.json
+          npx -y @anthropic-ai/mcpb pack bundle yap-fc.mcpb
+          SHA=$(sha256sum yap-fc.mcpb | cut -d' ' -f1)
+          sed -e "s/__VERSION__/${VERSION}/g" -e "s/__SHA256__/${SHA}/" mcpb/server.template.json > server.json
+          cat server.json
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -84,5 +117,6 @@ jobs:
           node .github/scripts/latest-json.mjs dist "${GITHUB_REF_NAME}" "${GITHUB_REPOSITORY}" > latest.json
           mapfile -t files < <(find dist -type f ! -path '*/tools/*' ! -name '*.sig')
           files+=(latest.json)
+          files+=(yap-fc.mcpb server.json)
           printf '%s\n' "${files[@]}"
           gh release create "${GITHUB_REF_NAME}" "${files[@]}" --repo "${GITHUB_REPOSITORY}" --title "yap-fc ${GITHUB_REF_NAME}" --generate-notes

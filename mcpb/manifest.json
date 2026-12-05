@@ -1,0 +1,44 @@
+{
+  "manifest_version": "0.3",
+  "name": "yap-fc",
+  "display_name": "yap-fc",
+  "version": "0.0.0",
+  "description": "Claude Code phones you when it needs a decision or finishes a long task, then talks it through.",
+  "long_description": "yap-fc lets Claude ring your phone over a free SIP account and talk things through in a natural voice. Speech recognition and the voice both run on your machine, so there is no per-minute bill and no audio goes to a speech API. This bundle is only the MCP server. It needs the yap-fc tray app running on the same machine (download it from https://github.com/Aayush-683/yap-fc/releases/latest) and a free Linphone account on your phone.",
+  "author": {
+    "name": "Aayush Goel",
+    "url": "https://aayushgoel.dev"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Aayush-683/yap-fc.git"
+  },
+  "homepage": "https://aayushgoel.dev/yap-fc",
+  "documentation": "https://github.com/Aayush-683/yap-fc#readme",
+  "support": "https://github.com/Aayush-683/yap-fc/issues",
+  "icon": "icon.png",
+  "server": {
+    "type": "binary",
+    "entry_point": "server/yap-fc-mcp-linux",
+    "mcp_config": {
+      "command": "${__dirname}/server/yap-fc-mcp-linux",
+      "args": [],
+      "platform_overrides": {
+        "win32": { "command": "${__dirname}/server/yap-fc-mcp.exe" },
+        "darwin": { "command": "${__dirname}/server/yap-fc-mcp-darwin" }
+      }
+    }
+  },
+  "tools": [
+    { "name": "call_start", "description": "Phone the user, say an opening line and return their first reply." },
+    { "name": "converse", "description": "Say something on the live call and wait for the reply." },
+    { "name": "say", "description": "Say a short line on the call without waiting for a reply." },
+    { "name": "update", "description": "Update the yap-fc app, only when the user asks." },
+    { "name": "call_end", "description": "Say goodbye and hang up." }
+  ],
+  "keywords": ["voice", "phone", "sip", "claude-code", "notifications"],
+  "license": "MIT",
+  "compatibility": {
+    "platforms": ["darwin", "win32", "linux"]
+  }
+}
