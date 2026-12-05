@@ -16,7 +16,11 @@ A real two-way voice call when it needs a decision, or when a long task is done 
 
 <br>
 
-<img src="docs/app.png" width="300" alt="yap-fc main window: status, connect card, voice and call settings">&nbsp;&nbsp;<img src="docs/account.png" width="300" alt="yap-fc account settings: SIP username and password">
+<div align="center">
+  <img src="docs/app.png" width="300" align="top" alt="Main app">
+  &nbsp;&nbsp; &nbsp;&nbsp;
+  <img src="docs/account.png" width="300" align="top" alt="Account settings">
+</div>
 
 </div>
 
