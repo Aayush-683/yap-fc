@@ -23,6 +23,7 @@
     --ease: cubic-bezier(.16, 1, .3, 1);
   }
   * { box-sizing: border-box; }
+  html, body { overflow-x: clip; }
   html {
     min-height: 100%;
     background:
@@ -97,7 +98,7 @@
   .field { display: block; margin-bottom: 12px; }
   .field > span { display: block; margin-bottom: 5px; font-size: 13px; color: var(--muted); }
   .hint { display: block; margin-top: 5px; font-size: 12px; font-style: normal; color: var(--faint); }
-  input[type=text], input[type=password] {
+  input[type=text], input[type=password], input[type=search] {
     width: 100%; height: 40px; padding: 0 12px;
     background: var(--field); color: var(--cream);
     border: 1px solid var(--line); border-radius: 10px;
@@ -166,6 +167,12 @@
   summary::-webkit-details-marker { display: none; }
   summary::after { content: ""; width: 9px; height: 9px; border-right: 2px solid var(--faint); border-bottom: 2px solid var(--faint); transform: rotate(45deg) translate(-2px, -2px); transition: transform .25s var(--ease); }
   details[open] summary::after { transform: rotate(-135deg) translate(-2px, -2px); }
+  details.fold { margin-bottom: 26px; padding: 0 14px; border: 1px solid var(--line); border-radius: 14px; background: rgba(255, 238, 220, .04); }
+  details.fold summary { padding: 14px 0; }
+  details.fold summary:focus-visible { outline: none; }
+  details.fold:has(summary:focus-visible) { border-color: rgba(232, 137, 74, .6); }
+  details.fold[open] summary { border-bottom: 1px solid var(--line); margin-bottom: 14px; }
+  details.fold > section:last-child { margin-bottom: 16px; }
   summary small { margin-left: 8px; margin-right: auto; color: var(--faint); font-weight: 400; font-size: 12px; }
   .adv { padding: 6px 0 4px; }
   .pick { display: flex; gap: 8px; }
@@ -211,7 +218,33 @@
   #msg[data-kind="wait"] .ico { border: 2px solid rgba(243, 233, 220, .25); border-top-color: var(--orange); animation: spin .8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
   .btns { display: flex; gap: 10px; }
-  .btns .primary { flex: 1; }
+  .btns .primary { flex: 1; min-width: 110px; }
+  .btns button { white-space: nowrap; }
+  .prow { display: grid; grid-template-columns: minmax(0, 1fr) 14px minmax(0, 1.2fr) 34px 28px; gap: 8px; align-items: center; margin-bottom: 8px; }
+  .prow[hidden] { display: none; }
+  .prow input { height: 36px; padding: 0 10px; min-width: 0; }
+  .prow .arrow { color: var(--faint); text-align: center; }
+  .prow button { width: 34px; height: 34px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%; color: var(--cream); }
+  .prow .play { background: linear-gradient(135deg, #f5a266, #d9603f); }
+  .prow .play i { width: 0; height: 0; border-left: 9px solid var(--ink); border-top: 6px solid transparent; border-bottom: 6px solid transparent; margin-left: 2px; }
+  .prow .play.on i { width: 10px; height: 10px; border: 0; background: var(--ink); border-radius: 2px; margin: 0; }
+  .prow .x { width: 28px; height: 28px; background: none; color: var(--faint); font-size: 16px; }
+  .prow .x:hover { color: var(--cream); background: rgba(255, 238, 220, .1); }
+  .scroller { margin: 0 -6px; padding: 2px 6px 0; overflow-x: hidden; overflow-y: auto; }
+  .scroller.long { height: 236px; }
+  .scroller.more { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 22px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 22px), transparent); }
+  .scroller::-webkit-scrollbar { width: 8px; }
+  .addrow { width: 100%; height: 36px; margin: 0 0 12px; background: none; color: var(--cream); border: 1px dashed var(--line-strong); border-radius: 10px; }
+  .addrow:hover { background: rgba(255, 238, 220, .08); }
+  #pron-search { margin-bottom: 10px; }
+  .pron-after { margin-top: 8px; }
+  .empty { margin: 4px 0 8px; color: var(--faint); font-size: 13px; }
+  .card { display: flex; align-items: center; gap: 14px; padding: 14px; border: 1px solid var(--line); border-radius: 14px; background: rgba(255, 238, 220, .04); }
+  .card { transition: border-color .4s var(--ease), background .4s var(--ease); }
+  .card.done { border-color: rgba(232, 137, 74, .55); background: rgba(232, 137, 74, .09); }
+  .card .txt { flex: 1; }
+  .card .txt b { display: block; font-weight: 500; }
+  .card .txt small { display: block; margin-top: 2px; color: var(--faint); font-size: 12px; }
 
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 </style>
@@ -230,7 +263,7 @@
   <section>
     <h2>Account</h2>
     <label class="field"><span>SIP username</span>
-      <input type="text" id="user" autocomplete="off" spellcheck="false" placeholder="aayush-yap">
+      <input type="text" id="user" autocomplete="off" spellcheck="false" placeholder="your-username">
       <em class="hint">Just the name, without @domain. No account yet? Make one free at linphone.org.</em>
     </label>
     <label class="field"><span>SIP password</span>
@@ -278,10 +311,29 @@
   </div>
 
   <section>
+    <div class="card" id="cc-card">
+      <span class="txt"><b id="cc-title">Connect Claude Code</b><small id="cc-sub">Lets Claude phone you. Start a new session after.</small></span>
+      <button class="primary small" id="connect" type="button">Connect</button>
+    </div>
+  </section>
+
+  <details class="fold" id="voice-fold">
+    <summary>Voice &amp; pronunciation<small id="voice-now"></small></summary>
+  <section>
     <h2>Voice <span style="text-transform:none;letter-spacing:0;font-weight:400">&middot; tap one to hear it</span></h2>
     <div class="voices" id="voices" role="radiogroup" aria-label="Claude's voice on the call"></div>
     <input type="hidden" id="voice">
   </section>
+  <section>
+    <h2>Pronunciations</h2>
+    <input type="search" id="pron-search" placeholder="Search words" aria-label="Search pronunciations" autocomplete="off" hidden>
+    <button class="addrow" id="pron-add" type="button">+ Add a word</button>
+    <div id="pron-rows" class="scroller"></div>
+    <p class="empty" id="pron-empty" hidden>No match.</p>
+    <em class="hint">Write it the way it sounds, e.g. kubectl = cube control. Applies after Save.</em>
+    <input type="hidden" id="pronunciations">
+  </section>
+  </details>
 
   <section>
     <h2>During calls</h2>
@@ -298,7 +350,6 @@
       <input type="checkbox" id="autostart"><span class="track"></span>
     </label>
   </section>
-
 </div>
 
 </main>
@@ -312,17 +363,16 @@
   <div class="btns grp" id="f-main" hidden>
     <button id="save" class="primary">Save</button>
     <button id="edit-account" class="ghost" type="button">Account settings</button>
-    <button id="connect" class="ghost" type="button">Connect to Claude Code</button>
   </div>
 </footer>
 
 <script>
 // opened in a plain browser (design preview): fake backend. Add ?login to see the sign-in screen.
 const invoke = window.__TAURI__ ? window.__TAURI__.core.invoke : async (c) => ({
-  get_settings: { settings: { user: "aayush-yap", domain: "sip.linphone.org", callee: "", display_name: "Claude", voice: 18, barge_in: true, soft: true, autostart: true, models_dir: "" }, has_password: !location.search.includes("login"), status: "Ready. Claude can call you.", voices: [["am_puck (default, playful)", 18], ["am_adam", 11], ["am_echo", 12], ["am_eric", 13], ["am_fenrir", 14], ["am_liam", 15], ["am_michael", 16], ["am_onyx", 17], ["af_heart", 3], ["af_bella", 2], ["bm_daniel", 24], ["bm_george", 26]] },
+  get_settings: { settings: { user: "your-username", domain: "sip.linphone.org", callee: "", display_name: "Claude", voice: 18, barge_in: true, soft: true, autostart: true, models_dir: "", pronunciations: "" }, has_password: !location.search.includes("login"), connected: location.search.includes("connected"), status: "Ready. Claude can call you.", voices: [["am_puck (default, playful)", 18], ["am_adam", 11], ["am_echo", 12], ["am_eric", 13], ["am_fenrir", 14], ["am_liam", 15], ["am_michael", 16], ["am_onyx", 17], ["af_heart", 3], ["af_bella", 2], ["bm_daniel", 24], ["bm_george", 26]] },
 }[c] ?? null);
 const $ = (id) => document.getElementById(id);
-const textIds = ["user", "domain", "callee", "display_name", "models_dir"];
+const textIds = ["user", "domain", "callee", "display_name", "models_dir", "pronunciations"];
 const boolIds = ["barge_in", "soft", "autostart"];
 let loaded = false, routed = false, hasPw = false, calling = false;
 let voices = [], playing = 0, waiting = 0;
@@ -367,7 +417,7 @@ function renderVoices() {
     "<b>" + (looks[id] || n) + (id === 18 ? '<span class="tag">Default</span>' : "") +
     '<i class="eq"><s></s><s></s><s></s><s></s></i></b><small>' + describe(n) + "</small></button>").join("");
 }
-function pickVoice(id) { $("voice").value = id; renderVoices(); }
+function pickVoice(id) { $("voice").value = id; $("voice-now").textContent = looks[id] || ""; renderVoices(); }
 $("voices").classList.add("first"); // staggered entrance on the first render only
 setTimeout(() => $("voices").classList.remove("first"), 1500);
 
@@ -397,17 +447,24 @@ $("voices").onclick = (e) => {
 
 async function refresh() {
   const v = await invoke("get_settings");
-  $("status").textContent = v.status;
   const ready = /^ready/i.test(v.status);
+  $("status").textContent = ready && !v.connected ? "Ready, but Claude Code isn't connected yet." : v.status;
+  const cc = $("cc-card");
+  cc.classList.toggle("done", v.connected);
+  $("cc-title").textContent = v.connected ? "Connected to Claude Code" : "Connect Claude Code";
+  $("cc-sub").textContent = v.connected ? "New Claude Code sessions can phone you." : "Lets Claude phone you. Start a new session after.";
+  $("connect").textContent = v.connected ? "Reconnect" : "Connect";
   const pct = /^downloading.*?(\d+)%/i.exec(v.status);
   if (pct) $("statusbox").style.setProperty("--p", pct[1]); else $("statusbox").style.removeProperty("--p");
-  $("statusbox").dataset.state = ready ? "ok" : /^(loading|starting|downloading)/i.test(v.status) ? "busy" : "warn";
+  $("statusbox").dataset.state = ready && v.connected ? "ok" : /^(loading|starting|downloading)/i.test(v.status) ? "busy" : "warn";
   if (!calling) $("test").disabled = !ready;
   if (loaded) return;
   loaded = true;
   const s = v.settings;
   hasPw = v.has_password;
   textIds.forEach((k) => ($(k).value = s[k]));
+  pron = parsePron($("pronunciations").value);
+  renderPron();
   boolIds.forEach((k) => ($(k).checked = s[k]));
   voices = v.voices;
   pickVoice(s.voice);
@@ -447,8 +504,89 @@ $("edit-account").onclick = () => go("login", true);
 $("connect").onclick = async () => {
   $("connect").disabled = true;
   say("Connecting...", "wait");
-  try { say((await invoke("connect_claude")) || "Connected.", "ok"); } catch (e) { say(String(e), "bad"); }
+  try {
+    say((await invoke("connect_claude")) || "Connected.", "ok");
+    await refresh();
+  } catch (e) { say(String(e), "bad"); }
   $("connect").disabled = false;
+};
+// pronunciations: rows in the UI, "word = how it sounds" lines in settings
+let pron = [], pronAudio = null, pronBtn = null;
+const esc = (s) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+const parsePron = (text) => text.split("\n").map((l) => { const i = l.indexOf("="); return i < 0 ? null : { w: l.slice(0, i).trim(), s: l.slice(i + 1).trim() }; }).filter(Boolean);
+const pronText = () => pron.filter((r) => r.w && r.s).map((r) => r.w + " = " + r.s).join("\n");
+function filterPron() {
+  const q = $("pron-search").value.trim().toLowerCase();
+  let shown = 0;
+  [...$("pron-rows").children].forEach((row, i) => {
+    const r = pron[i];
+    const hit = !q || r.w.toLowerCase().includes(q) || r.s.toLowerCase().includes(q) || !r.w && !r.s;
+    row.hidden = !hit;
+    if (hit) shown++;
+  });
+  $("pron-empty").hidden = shown > 0 || !pron.length;
+  markMore();
+}
+function renderPron() {
+  $("pron-rows").innerHTML = pron.map((r, i) =>
+    '<div class="prow" data-i="' + i + '"><input type="text" class="pw" spellcheck="false" placeholder="word" aria-label="Word" value="' + esc(r.w) + '">' +
+    '<span class="arrow" aria-hidden="true">&rarr;</span><input type="text" class="ps" spellcheck="false" placeholder="sounds like" aria-label="How it sounds" value="' + esc(r.s) + '">' +
+    '<button type="button" class="play" aria-label="Hear it"><i></i></button><button type="button" class="x" aria-label="Remove">&times;</button></div>').join("");
+  $("pron-search").hidden = pron.length <= 6;
+  if (pron.length <= 6) $("pron-search").value = "";
+  $("pron-rows").classList.toggle("long", pron.length > 5);
+  filterPron();
+  markMore();
+}
+function markMore() {
+  const el = $("pron-rows");
+  el.classList.toggle("more", el.scrollHeight - el.scrollTop - el.clientHeight > 2);
+}
+$("pron-rows").onscroll = markMore;
+$("pron-rows").oninput = (e) => {
+  const row = e.target.closest(".prow");
+  if (!row) return;
+  const r = pron[+row.dataset.i];
+  r[e.target.classList.contains("pw") ? "w" : "s"] = e.target.value.trim();
+  $("pronunciations").value = pronText();
+};
+$("pron-rows").onclick = async (e) => {
+  const row = e.target.closest(".prow");
+  if (!row) return;
+  const i = +row.dataset.i;
+  if (e.target.closest(".x")) {
+    pron.splice(i, 1);
+    $("pronunciations").value = pronText();
+    renderPron();
+    return;
+  }
+  const b = e.target.closest(".play");
+  if (!b) return;
+  if (pronAudio) { pronAudio.pause(); pronAudio = null; }
+  const wasMine = pronBtn === b;
+  if (pronBtn) pronBtn.classList.remove("on");
+  pronBtn = null;
+  if (wasMine) return; // second tap stops it
+  const r = pron[i];
+  if (!r.w || !r.s) { say("Fill in both boxes first.", "wait"); return; }
+  pronBtn = b;
+  b.classList.add("on");
+  try {
+    const bytes = await invoke("preview_voice", { id: parseInt($("voice").value, 10), soft: $("soft").checked, text: r.w, pronunciations: pronText() });
+    if (pronBtn !== b) return; // stopped or replaced while loading
+    if (!bytes) { b.classList.remove("on"); pronBtn = null; return; }
+    pronAudio = new Audio(URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: "audio/wav" })));
+    pronAudio.onended = pronAudio.onerror = () => { b.classList.remove("on"); if (pronBtn === b) pronBtn = null; };
+    await pronAudio.play();
+  } catch (err) { b.classList.remove("on"); pronBtn = null; say(String(err), "bad"); }
+};
+$("pron-search").oninput = filterPron;
+$("pron-add").onclick = () => {
+  pron.unshift({ w: "", s: "" });
+  $("pron-search").value = "";
+  renderPron();
+  $("pron-rows").scrollTop = 0;
+  $("pron-rows").firstElementChild.querySelector(".pw").focus();
 };
 $("browse").onclick = async () => {
   const p = await invoke("pick_folder");

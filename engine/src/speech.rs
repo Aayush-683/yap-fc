@@ -301,7 +301,33 @@ fn prepare_text(text: &str, known: &Known) -> String {
     out
 }
 
+/// Your own pronunciations ("word = how to say it", one per line), set from the settings window.
+/// They win over the built-in respellings and over words the voice already knows.
+static USER_SAYS: std::sync::RwLock<Vec<(String, String)>> = std::sync::RwLock::new(Vec::new());
+
+pub fn set_pronunciations(text: &str) {
+    let list = text
+        .lines()
+        .filter_map(|l| {
+            let (k, v) = l.split_once('=')?;
+            let (k, v) = (k.trim().to_lowercase(), v.trim().to_string());
+            (!k.is_empty() && !v.is_empty()).then_some((k, v))
+        })
+        .collect();
+    *USER_SAYS.write().unwrap() = list;
+}
+
 fn speak_word(word: &str, known: &Known) -> String {
+    let core = word.to_lowercase();
+    let core = core.trim_matches('\'');
+    let mine = USER_SAYS.read().unwrap().iter().find(|(k, _)| k == core).map(|(_, v)| v.clone());
+    match mine {
+        Some(say) => say.split_whitespace().map(|w| speak_plain(w, known)).collect::<Vec<_>>().join(" "),
+        None => speak_plain(word, known),
+    }
+}
+
+fn speak_plain(word: &str, known: &Known) -> String {
     let lw = word.to_lowercase();
     let core = lw.trim_matches('\'');
     if core.is_empty() || known.contains(core) {
@@ -395,6 +421,15 @@ mod tests {
     use super::*;
     fn known(words: &[&str]) -> Known {
         words.iter().map(|w| w.to_string()).collect()
+    }
+    #[test]
+    fn user_pronunciations_win() {
+        let k = known(&["cube", "control", "tally", "run", "now"]);
+        set_pronunciations("Kubectl = cube control\ntally = tal ee\nbad line\n= nothing");
+        assert_eq!(prepare_text("run kubectl now", &k), "run cube control now");
+        assert_eq!(prepare_text("tally", &k), "t a l e e"); // unknown replacement words are spelled out
+        set_pronunciations("");
+        assert_eq!(prepare_text("tally", &k), "tally");
     }
     #[test]
     fn numbers() {
@@ -542,7 +577,6 @@ fn respell(w: &str) -> Option<&'static str> {
         "sso" => "S S O",
         "tauri" => "tow ree",
         "linphone" => "lin phone",
-        "mulltiply" => "multiply",
         "docker" => "dock er",
         "redis" => "red is",
         "mongodb" => "mon go D B",

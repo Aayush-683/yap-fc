@@ -44,6 +44,7 @@ struct Settings {
     soft: bool,
     autostart: bool,
     models_dir: String,
+    pronunciations: String,
 }
 
 impl Default for Settings {
@@ -58,6 +59,7 @@ impl Default for Settings {
             soft: true,
             autostart: true,
             models_dir: String::new(),
+            pronunciations: String::new(),
         }
     }
 }
@@ -131,6 +133,7 @@ fn sip_cfg(s: &Settings) -> Option<SipConfig> {
 fn apply(sh: &Shared, s: &Settings) {
     std::env::set_var("YAPFC_BARGE_IN", if s.barge_in { "1" } else { "0" });
     std::env::set_var("YAPFC_SOFT", if s.soft { "1" } else { "0" });
+    yapfc_engine::speech::set_pronunciations(&s.pronunciations);
     if let Some(app) = sh.app.lock().unwrap().as_ref() {
         app.speech.tts.lock().unwrap().sid = s.voice;
         if let Some(c) = sip_cfg(s) {
@@ -210,7 +213,17 @@ struct View {
     settings: Settings,
     has_password: bool,
     status: String,
+    connected: bool,
     voices: Vec<(&'static str, i32)>,
+}
+
+/// Is yap-fc registered with Claude Code (user scope)? Reads ~/.claude.json, no slow CLI call.
+fn claude_connected() -> bool {
+    let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) else { return false };
+    std::fs::read_to_string(PathBuf::from(home).join(".claude.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .is_some_and(|v| v["mcpServers"]["yap-fc"].is_object())
 }
 
 #[tauri::command]
@@ -219,6 +232,7 @@ fn get_settings(sh: State<Shared>) -> View {
         settings: sh.settings.lock().unwrap().clone(),
         has_password: password().is_some(),
         status: sh.status.lock().unwrap().clone(),
+        connected: claude_connected(),
         voices: VOICES.to_vec(),
     }
 }
@@ -259,18 +273,24 @@ async fn verify_account(user: String, domain: String, password_new: Option<Strin
 
 /// A short sample of one voice, as WAV bytes, exactly as it sounds on the phone.
 #[tauri::command]
-async fn preview_voice(sh: State<'_, Shared>, id: i32, soft: bool) -> Result<Vec<u8>, String> {
+async fn preview_voice(sh: State<'_, Shared>, id: i32, soft: bool, text: Option<String>, pronunciations: Option<String>) -> Result<Vec<u8>, String> {
     let app = sh.app.lock().unwrap().clone().ok_or("The voice is still loading, try again in a minute.")?;
+    let saved = sh.settings.lock().unwrap().pronunciations.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        yapfc_engine::call::preview_wav(&app.speech, "Hi! It's Claude. I hope I sound fine on your end.", id, soft)
+        // try unsaved pronunciations too, then put the saved ones back
+        if let Some(p) = &pronunciations {
+            yapfc_engine::speech::set_pronunciations(p);
+        }
+        let say = text.unwrap_or_else(|| "Hi! It's Claude. I hope I sound fine on your end.".into());
+        let out = yapfc_engine::call::preview_wav(&app.speech, &say, id, soft);
+        yapfc_engine::speech::set_pronunciations(&saved);
+        out
     })
     .await
     .map_err(|e| e.to_string())?
     .map_err(|e| e.to_string())
 }
 
-/// Native folder picker; None when cancelled.
-#[tauri::command]
 /// The MCP wrapper ships beside the app (installer resources); a dev build finds the engine's own build.
 fn mcp_path(handle: &AppHandle) -> Option<PathBuf> {
     let name = if cfg!(windows) { "yap-fc-mcp.exe" } else { "yap-fc-mcp" };
@@ -312,6 +332,7 @@ async fn connect_claude(handle: AppHandle) -> Result<String, String> {
     .map_err(|e| e.to_string())?
 }
 
+/// Native folder picker; None when cancelled.
 #[tauri::command]
 async fn pick_folder(handle: AppHandle) -> Option<String> {
     use tauri_plugin_dialog::DialogExt;
