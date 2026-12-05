@@ -13,7 +13,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
-use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
@@ -24,11 +24,12 @@ pub struct App {
     token: String,
     call: Mutex<Option<Call>>, // one phone line: one call at a time
     gen: AtomicU64,            // bumped by every request, so a pending filler knows it was overtaken
+    pub paused: AtomicBool,    // the tray's Pause: no new calls while set
 }
 
 impl App {
     pub fn new(cfg: SipConfig, speech: Arc<Speech>, token: String) -> Arc<Self> {
-        Arc::new(Self { cfg: std::sync::RwLock::new(cfg), speech, token, call: Mutex::new(None), gen: AtomicU64::new(0) })
+        Arc::new(Self { cfg: std::sync::RwLock::new(cfg), speech, token, call: Mutex::new(None), gen: AtomicU64::new(0), paused: AtomicBool::new(false) })
     }
 
     /// The app's "test call": speak, hear one reply, say goodbye and hang up.
@@ -142,6 +143,9 @@ async fn run_start(app: &Arc<App>, text: &str) -> String {
 
 async fn call_start(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>) -> Res {
     authed(&app, &h)?;
+    if app.paused.load(SeqCst) {
+        return Ok("[PAUSED] the user paused calls from the tray. Do not retry; leave a text update and wait.".into());
+    }
     Ok(run_start(&app, &r.text).await)
 }
 

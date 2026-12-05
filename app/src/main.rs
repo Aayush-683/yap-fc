@@ -5,6 +5,7 @@ mod models;
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::atomic::Ordering::SeqCst;
 use std::sync::{Arc, Mutex};
 use tauri::{
     menu::{Menu, MenuItem},
@@ -69,13 +70,14 @@ struct Shared {
     app: Mutex<Option<Arc<App>>>,
     status: Mutex<String>,
     busy: std::sync::atomic::AtomicBool, // engine loading or running
+    paused: std::sync::atomic::AtomicBool, // the tray's Pause
     tray: Mutex<Option<TrayUi>>,
 }
 
 /// Tray bits that show the state: grey icon + tooltip + disabled menu line until Ready.
 struct TrayUi {
     icon: tauri::tray::TrayIcon,
-    line: MenuItem<tauri::Wry>,
+    pause: MenuItem<tauri::Wry>,
     color: tauri::image::Image<'static>,
     grey: tauri::image::Image<'static>,
 }
@@ -142,15 +144,30 @@ fn apply(sh: &Shared, s: &Settings) {
     }
 }
 
+/// Tray icon, tooltip and menu from the engine status plus whether Claude Code is connected.
+fn refresh_tray(sh: &Shared) {
+    let msg = sh.status.lock().unwrap().clone();
+    let paused = sh.paused.load(SeqCst);
+    let voice_ready = msg.starts_with("Ready");
+    let connected = claude_connected();
+    let (text, all_good) = if paused {
+        ("Paused, Claude can't call you".to_string(), false)
+    } else if voice_ready && !connected {
+        ("Ready, but Claude Code isn't connected yet".to_string(), false)
+    } else {
+        (msg, voice_ready)
+    };
+    if let Some(t) = sh.tray.lock().unwrap().as_ref() {
+        let _ = t.icon.set_icon(Some(if all_good { t.color.clone() } else { t.grey.clone() }));
+        let _ = t.icon.set_tooltip(Some(format!("yap-fc: {text}")));
+        let _ = t.pause.set_text(if paused { "Resume calls" } else { "Pause calls" });
+    }
+}
+
 fn set_status(sh: &Shared, msg: &str) {
     *sh.status.lock().unwrap() = msg.into();
     tracing::info!("status: {msg}");
-    if let Some(t) = sh.tray.lock().unwrap().as_ref() {
-        let ready = msg.starts_with("Ready");
-        let _ = t.icon.set_icon(Some(if ready { t.color.clone() } else { t.grey.clone() }));
-        let _ = t.icon.set_tooltip(Some(format!("yap-fc: {msg}")));
-        let _ = t.line.set_text(msg);
-    }
+    refresh_tray(sh);
 }
 
 /// Loads the speech models (about a minute) and serves the local API, until the app quits.
@@ -200,6 +217,7 @@ fn start_engine(handle: AppHandle) {
         };
         let app = App::new(cfg, speech, token);
         *sh.app.lock().unwrap() = Some(app.clone());
+        app.paused.store(sh.paused.load(SeqCst), SeqCst);
         apply(&sh, &s);
         set_status(&sh, "Ready. Claude can call you.");
         if let Err(e) = serve(app, "7788").await {
@@ -309,6 +327,7 @@ fn mcp_path(handle: &AppHandle) -> Option<PathBuf> {
 /// Registers the MCP server with Claude Code (user scope), the same as typing `claude mcp add` yourself.
 #[tauri::command]
 async fn connect_claude(handle: AppHandle) -> Result<String, String> {
+    let app_handle = handle.clone();
     let mcp = mcp_path(&handle).ok_or("Could not find the yap-fc MCP file next to the app.")?;
     let mcp = mcp.to_string_lossy().trim_start_matches(r"\\?\").to_string();
     tauri::async_runtime::spawn_blocking(move || {
@@ -329,7 +348,9 @@ async fn connect_claude(handle: AppHandle) -> Result<String, String> {
         }
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+    .and_then(|r| r)
+    .inspect(|_| refresh_tray(&app_handle.state::<Shared>()))
 }
 
 /// Native folder picker; None when cancelled.
@@ -369,7 +390,7 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show_main(app)))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
-        .manage(Shared { settings: Mutex::new(load_settings()), app: Mutex::new(None), status: Mutex::new(String::new()), busy: Default::default(), tray: Default::default() })
+        .manage(Shared { settings: Mutex::new(load_settings()), app: Mutex::new(None), status: Mutex::new(String::new()), busy: Default::default(), paused: Default::default(), tray: Default::default() })
         .invoke_handler(tauri::generate_handler![get_settings, save_settings, test_call, pick_folder, connect_claude, preview_voice, verify_account])
         .setup(move |app| {
             // first launch: show the window (there is nothing to run yet) and turn start-on-login on
@@ -386,18 +407,27 @@ fn main() {
                 }
             });
 
-            let line = MenuItem::with_id(app, "status", "Starting...", false, None::<&str>)?;
             let open = MenuItem::with_id(app, "open", "Open yap-fc", true, None::<&str>)?;
+            let pause = MenuItem::with_id(app, "pause", "Pause calls", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let color = app.default_window_icon().unwrap().clone().to_owned();
             let grey = greyed(&color);
             let icon = TrayIconBuilder::new()
                 .icon(grey.clone())
                 .tooltip("yap-fc: Starting...")
-                .menu(&Menu::with_items(app, &[&line, &open, &quit])?)
+                .menu(&Menu::with_items(app, &[&open, &pause, &quit])?)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, e| match e.id.as_ref() {
                     "open" => show_main(app),
+                    "pause" => {
+                        let sh = app.state::<Shared>();
+                        let now = !sh.paused.load(SeqCst);
+                        sh.paused.store(now, SeqCst);
+                        if let Some(a) = sh.app.lock().unwrap().as_ref() {
+                            a.paused.store(now, SeqCst);
+                        }
+                        refresh_tray(&sh);
+                    }
                     "quit" => app.exit(0),
                     _ => {}
                 })
@@ -408,7 +438,15 @@ fn main() {
                 })
                 .build(app)?;
             let sh = app.state::<Shared>();
-            *sh.tray.lock().unwrap() = Some(TrayUi { icon, line, color, grey });
+            *sh.tray.lock().unwrap() = Some(TrayUi { icon, pause, color, grey });
+            // the connection can change with no status change (claude mcp add/remove elsewhere)
+            let h = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                    refresh_tray(&h.state::<Shared>());
+                }
+            });
             apply(&sh, &sh.settings.lock().unwrap().clone());
             set_status(&sh, "Starting...");
             start_engine(app.handle().clone());
