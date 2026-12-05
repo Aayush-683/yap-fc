@@ -1,0 +1,56 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            engine
+            app
+
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libasound2-dev libsecret-1-dev pkg-config
+
+      - name: Build the MCP wrapper
+        shell: bash
+        run: |
+          cargo build --release --manifest-path engine/Cargo.toml --bin mcp
+          mkdir -p app/mcp
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            cp engine/target/release/mcp.exe app/mcp/yap-fc-mcp.exe
+          else
+            cp engine/target/release/mcp app/mcp/yap-fc-mcp
+          fi
+
+      - name: Install the Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Build the installer
+        working-directory: app
+        run: cargo tauri build --config tauri.ci.conf.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yap-fc-${{ matrix.os }}
+          path: |
+            app/target/release/bundle/**/*.msi
+            app/target/release/bundle/**/*.exe
+            app/target/release/bundle/**/*.dmg
+            app/target/release/bundle/**/*.deb
+            app/target/release/bundle/**/*.AppImage
