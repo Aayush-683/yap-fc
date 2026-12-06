@@ -119,7 +119,7 @@ Environment knobs: `YAPFC_MODELS` (models folder), `YAPFC_FILLER=0` (turn off th
   >
 - [ ] macOS and Linux live testing (in progress)
 - [ ] Intel macOS build
-- ~~Code-signed installers~~
+- [ ] ~~Code-signed installers~~
 
 ## License
 
