@@ -21,7 +21,7 @@ A real two-way voice call when it needs a decision, or when a long task is done 
 
 <br>
 
-<details open>
+<details>
 <summary><b>Screenshots</b></summary>
 <br>
 <div align="center">
