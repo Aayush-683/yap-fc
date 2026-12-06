@@ -17,9 +17,7 @@ A real two-way voice call when it needs a decision, or when a long task is done 
 
 <br>
 
-<a href="docs/demo.mp4"><img src="docs/demo.jpg" width="640" alt="Watch the 30 second demo"></a>
-
-<sub>Click to watch the 30 second demo.</sub>
+[Watch Demo Video](https://github.com/user-attachments/assets/8ba502f5-1f54-4bcf-835d-2143fcdbf352)
 
 <br>
 
