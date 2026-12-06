@@ -11,15 +11,22 @@ A real two-way voice call when it needs a decision, or when a long task is done 
 [![License: MIT](https://img.shields.io/badge/license-MIT-e8894a)](LICENSE)
 [![Rust](https://img.shields.io/badge/built%20with-Rust%20%2B%20Tauri-e8894a)](#how-it-works)
 [![Platforms](https://img.shields.io/badge/Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-e8894a)](#install)
+[![yap-fc MCP server](https://glama.ai/mcp/servers/Aayush-683/yap-fc/badges/score.svg)](https://glama.ai/mcp/servers/Aayush-683/yap-fc)
 
 [Download](https://github.com/Aayush-683/yap-fc/releases/latest) &nbsp;·&nbsp; [Website](https://aayushgoel.dev/yap-fc) &nbsp;·&nbsp; [How it works](#how-it-works)
+
+<br>
+
+<a href="docs/demo.mp4"><img src="docs/demo.jpg" width="640" alt="Watch the 30 second demo"></a>
+
+<sub>Click to watch the 30 second demo.</sub>
 
 <br>
 
 <div align="center">
   <img src="docs/app.png" width="300" align="top" alt="Main app">
   &nbsp;&nbsp; &nbsp;&nbsp;
-  <img src="docs/account.png" width="300" align="top" alt="Account settings">
+  <img src="docs/settings.png" width="300" align="top" alt="Settings">
 </div>
 
 </div>
@@ -36,6 +43,7 @@ yap-fc is a small tray app plus an MCP server. Claude rings your phone over a **
 - **Talk over it and it stops.** Barge-in works like a person being interrupted.
 - **Nothing you say is lost.** Words spoken while Claude is still thinking are kept and handed to it on the next turn.
 - **No dead air.** While Claude digs into something, a short "one sec" keeps the line alive.
+- **HD voice.** Calls run at 16 kHz over G.722 when your SIP app supports it, so the voice sounds like a call from this decade.
 - **12 voices**, with a live preview, plus your own pronunciation list for tricky words (`kubectl = cube control`).
 - **Office-safe.** Claude is told to keep calls short and never say project, client or repo names aloud.
 
@@ -61,11 +69,12 @@ Most ways of getting an agent to call you put a cloud voice AI, a relay server a
 
 The first launch downloads about 500 MB of speech models, then loads the voice (about a minute). After that it lives in your tray and starts on login.
 
-| Platform | File |
-|---|---|
-| Windows | `yap-fc_x64-setup.exe` or `.msi` |
-| macOS (Apple Silicon) | `.dmg` |
-| Linux | `.AppImage` or `.deb` |
+| Platform              | File                                 |
+| --------------------- | ------------------------------------ |
+| Windows               | `yap-fc_x64-setup.exe` or `.msi` |
+| macOS (Apple Silicon) | `.dmg`                             |
+| Linux                 | `.AppImage` or `.deb`            |
+Also listed on [Glama](https://glama.ai/mcp/servers/Aayush-683/yap-fc) (browse the tools, quality score, try it in MCP Inspector) and the [official MCP registry](https://registry.modelcontextprotocol.io/v0/servers?search=yap-fc).
 
 ## How it works
 
@@ -78,7 +87,7 @@ Claude Code ──MCP──▶ yap-fc-mcp ──127.0.0.1──▶ yap-fc tray a
 - **The tray app** holds the SIP registration and the speech models, and only listens on `127.0.0.1` behind a per-install token.
 - **Speech:** [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) running Whisper (base.en) for listening, Kokoro for the voice, and Silero for voice-activity detection.
 
-Right-click the tray icon to **Open**, **Pause calls** or **Quit**. Pausing makes Claude leave a text update instead of ringing.
+Pause calls from the main window or the tray icon (right-click for **Open**, **Pause calls**, **Quit**). While paused, Claude leaves a text update instead of ringing.
 
 ## Build from source
 
@@ -91,13 +100,28 @@ cd app && cargo build --release
 
 To build installers: `cargo install tauri-cli --version "^2"`, copy `engine/target/release/mcp[.exe]` to `app/mcp/yap-fc-mcp[.exe]`, then `cd app && cargo tauri build --config tauri.ci.conf.json`. The [release workflow](.github/workflows/release.yml) does exactly this on every `v*` tag.
 
-Environment knobs: `YAPFC_MODELS` (models folder), `YAPFC_FILLER=0` (turn off the automatic "one sec" fillers).
+Environment knobs: `YAPFC_MODELS` (models folder), `YAPFC_FILLER=0` (turn off the automatic "one sec" fillers), `YAPFC_PAUSE` (length of the pause at commas and full stops, default `0.7`).
 
 ## Roadmap
 
-- [ ] Code-signed installers
+**Shipped**
+
+- [X] Claude calls you over a free SIP account, with Claude Code MCP tools
+- [X] Speech recognition and voice run locally (Whisper, Kokoro)
+- [X] Barge-in, patient turn-taking, and "one sec" fillers
+- [X] 12 voices with live preview and a pronunciation list
+- [X] HD voice: G.722 at 16 kHz with automatic fallback to normal quality
+- [X] Pause and resume calls from the window or tray
+- [X] In-app updates and a listing in the official MCP registry
+
+**Next**
+
+- [ ] **Incoming calls:** ring Claude from your phone to hand it a task or ask a question.
+  > Needs a second SIP account, an allow-list so only you can ring it, and a headless Claude session started on answer
+  >
 - [ ] macOS and Linux live testing (in progress)
 - [ ] Intel macOS build
+- ~~Code-signed installers~~
 
 ## License
 
