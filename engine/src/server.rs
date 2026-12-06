@@ -13,7 +13,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
@@ -28,6 +28,8 @@ pub struct App {
     pub wire: std::sync::RwLock<Option<crate::codec::Wire>>, // codec of the latest call
     pub update: std::sync::RwLock<Option<String>>, // version waiting to install, set by the tray app
     pub installer: std::sync::RwLock<Option<Arc<dyn Fn() + Send + Sync>>>, // starts that install
+    fillers: [std::sync::OnceLock<Vec<Line>>; 3], // rendered in the background at start-up, instant tier first
+    acked: AtomicBool,                             // the last turn got an instant ack
 }
 
 impl App {
@@ -37,7 +39,12 @@ impl App {
     }
 
     pub fn new(cfg: SipConfig, speech: Arc<Speech>, token: String) -> Arc<Self> {
-        Arc::new(Self { cfg: std::sync::RwLock::new(cfg), speech, token, call: Mutex::new(None), gen: AtomicU64::new(0), paused: AtomicBool::new(false), wire: Default::default(), update: Default::default(), installer: Default::default() })
+        let app = Arc::new(Self { cfg: std::sync::RwLock::new(cfg), speech, token, call: Mutex::new(None), gen: AtomicU64::new(0), paused: AtomicBool::new(false), wire: Default::default(), update: Default::default(), installer: Default::default(), fillers: Default::default(), acked: AtomicBool::new(false) });
+        let a = app.clone();
+        std::thread::spawn(move || {
+            render_fillers(&a);
+        });
+        app
     }
 
     /// The app's "test call": speak, hear one reply, say goodbye and hang up.
@@ -72,12 +79,39 @@ fn reply(user: Option<String>, ended: bool) -> String {
     }
 }
 
-async fn turn(call: &mut Call, text: &str) -> String {
+/// Lower-case letters and spaces only, for comparing what Whisper heard with a known line.
+fn norm(t: &str) -> String {
+    t.chars().filter(|c| c.is_alphanumeric() || *c == ' ').collect::<String>().to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// True when the text is just one of our own fillers coming back through the phone.
+fn is_filler_echo(said: &str) -> bool {
+    let n = norm(said);
+    !n.is_empty() && TIERS.iter().flat_map(|t| t.iter()).any(|l| norm(l).contains(&n) || n.contains(&norm(l)))
+}
+
+/// `steer`: the user kept talking while the agent thought, so its answer to the earlier part is stale.
+/// Don't speak it: hand the agent everything the user said instead (like a queued message in a chat).
+async fn turn(call: &mut Call, text: &str, steer: bool) -> String {
     if call.is_ended() {
         return "[CALL ENDED]".into();
     }
-    if let Err(e) = call.say(text).await {
-        return format!("[ERROR] {e}");
+    let mut steered = false;
+    if steer {
+        let _ = call.stash_gap();
+        let said = call.gap_words().await.unwrap_or_default();
+        if said.split_whitespace().count() >= 2 && !is_filler_echo(&said) {
+            tracing::info!("steer: the user kept talking ({said:?}), not speaking {text:?}");
+            steered = true;
+            call.interrupted = false;
+        } else if !said.is_empty() {
+            call.drop_gap(); // an echo of our own filler, or one stray word
+        }
+    }
+    if !steered {
+        if let Err(e) = call.say(text).await {
+            return format!("[ERROR] {e}");
+        }
     }
     if call.is_ended() {
         return "[CALL ENDED]".into();
@@ -94,7 +128,9 @@ async fn turn(call: &mut Call, text: &str) -> String {
                 reply(u, call.is_ended())
             };
             let mut pre = String::new();
-            if gap {
+            if steered {
+                pre.push_str(&format!("[NOT SPOKEN: you were going to say \"{text}\"; the user kept talking. Reply to all of it in one short line and do not mention the cut] "));
+            } else if gap {
                 pre.push_str("[user was speaking while you were thinking; their words below may answer an earlier turn] ");
             }
             if call.unfinished && !noise {
@@ -109,18 +145,78 @@ async fn turn(call: &mut Call, text: &str) -> String {
     }
 }
 
-/// While the agent thinks, say a short filler so the line is never silent: after 2 s, again after 7 s.
-/// Skipped when another request arrives first (the real answer). `YAPFC_FILLER=0` turns it off.
+/// Short lines rendered once at start-up and played from memory, so they cost no synthesis time.
+/// "Instant" acknowledges a longer reply the moment it is heard; "wait" and "later" cover a slow agent.
+const INSTANT: [&str; 6] = ["Right, okay.", "Okay, so.", "I see.", "Ah, right.", "Yeah, okay.", "Oh, okay."];
+const WAIT: [&str; 3] = ["Hang on.", "Give me a sec.", "Okay, one moment."];
+const LATER: [&str; 4] = ["Still here, one sec.", "Sorry, still on it.", "Almost there.", "Bear with me."];
+const TIERS: [&[&str]; 3] = [&INSTANT, &WAIT, &LATER];
+
+type Line = (&'static str, Vec<f32>);
+
+/// Each tier is filled as soon as it is rendered, instant first. Audio is 16 kHz with the silence
+/// Kokoro pads around a line trimmed off.
+fn render_fillers(app: &App) {
+    for (tier, lines) in TIERS.iter().enumerate() {
+        let done: Vec<Line> = lines
+            .iter()
+            .filter_map(|&l| {
+                std::thread::sleep(Duration::from_millis(150)); // let a real call's speech take the lock first
+                let (s, rate) = app.speech.tts.lock().unwrap().speak(l).ok()?;
+                let s = crate::speech::resample(&s, rate, 16000);
+                let loud = |x: &f32| x.abs() > 0.01;
+                let (a, b) = (s.iter().position(loud)?, s.iter().rposition(loud)?);
+                Some((l, s[a.saturating_sub(320)..(b + 640).min(s.len())].to_vec()))
+            })
+            .collect();
+        let _ = app.fillers[tier].set(done);
+    }
+}
+
+fn pick(lines: &[Line], tier: usize) -> &Line {
+    static LAST: [AtomicUsize; 3] = [AtomicUsize::new(usize::MAX), AtomicUsize::new(usize::MAX), AtomicUsize::new(usize::MAX)];
+    let mut i = rand::random::<u8>() as usize % lines.len();
+    if i == LAST[tier].load(SeqCst) {
+        i = (i + 1) % lines.len(); // never the same line twice in a row
+    }
+    LAST[tier].store(i, SeqCst);
+    &lines[i]
+}
+
+/// A reply long enough (or a question) that the agent will take a moment: worth an instant "okay".
+/// Short answers like "yes" or "go" get a fast reply anyway, and an ack there sounds like a bot.
+fn worth_ack(out: &str) -> bool {
+    if !out.starts_with("User replied") || out.contains("ENDED") {
+        return false;
+    }
+    let said = out.splitn(2, '"').nth(1).and_then(|s| s.rsplit_once('"')).map_or("", |(s, _)| s).trim();
+    // only a finished sentence: "Okay, so." over someone mid-thought sounds like a bot
+    said.ends_with(['.', '?', '!']) && (said.split_whitespace().count() >= 5 || said.ends_with('?'))
+}
+
+/// Plays the instant acknowledgement (if due) and returns a note for the agent so it does not repeat it.
+fn instant_ack(app: &App, call: &Call, out: &str) -> String {
+    let due = worth_ack(out) && !app.acked.load(SeqCst) && std::env::var("YAPFC_FILLER").as_deref() != Ok("0");
+    let lines = app.fillers[0].get().filter(|l| due && !l.is_empty());
+    app.acked.store(lines.is_some(), SeqCst); // never twice in a row
+    let Some(lines) = lines else { return String::new() };
+    let (text, audio) = pick(lines, 0);
+    call.play_cached(audio);
+    tracing::info!("instant ack {text:?}: {:.1}s of audio queued", audio.len() as f32 / 16_000.0);
+    format!("\n[you already said \"{text}\" aloud while the user finished: do not open with okay, got it, right or one sec]")
+}
+
+/// While the agent thinks the line is never silent: "hang on" after 2.5 s (a quick answer takes
+/// 1.2-2.3 s, and a filler plays from memory so it cannot block it), "still here" 5 s later. Skipped when another request
+/// arrives first (the real answer). `YAPFC_FILLER=0` turns it off.
 fn arm_filler(app: Arc<App>) {
     if std::env::var("YAPFC_FILLER").as_deref() == Ok("0") {
         return;
     }
     let g = app.gen.load(SeqCst);
     tokio::spawn(async move {
-        const FIRST: [&str; 3] = ["Hmm, one sec.", "Okay, let me think.", "Right, give me a moment."];
-        const LATER: [&str; 3] = ["Still on it.", "Bear with me, almost there.", "Just a little longer."];
-        for (wait, lines) in [(2u64, FIRST), (5u64, LATER)] {
-            tokio::time::sleep(Duration::from_secs(wait)).await;
+        for (tier, wait) in [(1usize, 2500u64), (2, 5000)] {
+            tokio::time::sleep(Duration::from_millis(wait)).await;
             if app.gen.load(SeqCst) != g {
                 return;
             }
@@ -132,7 +228,9 @@ fn arm_filler(app: Arc<App>) {
             if call.is_ended() {
                 return;
             }
-            let _ = call.say(lines[rand::random::<u8>() as usize % 3]).await;
+            if let Some(lines) = app.fillers[tier].get().filter(|l| !l.is_empty()) {
+                call.play_cached(&pick(lines, tier).1);
+            }
         }
     });
 }
@@ -149,10 +247,12 @@ async fn run_start(app: &Arc<App>, text: &str) -> String {
         Err(e) => return format!("[NO ANSWER] {e}. Do not retry immediately."),
     };
     *app.wire.write().unwrap() = Some(call.wire);
-    let out = turn(&mut call, text).await;
+    let mut out = turn(&mut call, text, false).await;
     if call.is_ended() {
         call.hangup().await;
     } else {
+        let note = instant_ack(app, &call, &out);
+        out.push_str(&note);
         *slot = Some(call);
         arm_filler(app.clone());
     }
@@ -197,10 +297,12 @@ async fn converse(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>)
     app.gen.fetch_add(1, SeqCst);
     let mut slot = app.call.lock().await;
     let Some(call) = slot.as_mut() else { return Ok("[NO ACTIVE CALL] call call_start first".into()) };
-    let out = turn(call, &r.text).await;
+    let mut out = turn(call, &r.text, true).await;
     if call.is_ended() {
         slot.take().unwrap().hangup().await;
     } else {
+        let note = instant_ack(&app, call, &out);
+        out.push_str(&note);
         arm_filler(app.clone());
     }
     Ok(out)

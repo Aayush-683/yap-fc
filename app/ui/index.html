@@ -45,10 +45,10 @@
   ::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 10px; border: 2px solid #170e17; }
   ::-webkit-scrollbar-thumb:hover { background: #4a4037; }
 
-  main { padding: 26px 24px 130px; }
+  main { padding: 20px 24px 104px; }
   .screen[hidden], .grp[hidden] { display: none; }
 
-  header { display: flex; align-items: center; gap: 14px; margin-bottom: 20px; }
+  header { display: flex; align-items: center; gap: 14px; margin-bottom: 14px; }
   .logo { position: relative; width: 64px; height: 64px; flex: none; padding: 0; border: 0; border-radius: 50%; background: none; box-shadow: none; cursor: pointer;
     --px: 0; --py: 0;
     transform: translate(calc(var(--px) * 5px), calc(var(--py) * 5px)) rotate(calc(var(--px) * 7deg));
@@ -65,15 +65,21 @@
   @keyframes ripple { from { opacity: .8; transform: scale(.9); } to { opacity: 0; transform: scale(2.1); } }
   @keyframes settle { from { transform: rotate(-70deg) scale(.82); opacity: 0; } to { transform: none; opacity: 1; } }
   .nb { white-space: nowrap; }
-  h1 { margin: 0; font-size: 20px; line-height: 1.2; font-weight: 700; letter-spacing: -.01em; text-wrap: balance; }
+  h1 { margin: 0; font-size: 18px; line-height: 1.2; font-weight: 700; letter-spacing: -.01em; text-wrap: balance; }
   header p { margin: 4px 0 0; color: var(--muted); font-size: 13px; text-wrap: balance; }
 
+  .panel { margin-bottom: 16px; border: 1px solid var(--line-strong); border-radius: 14px; overflow: hidden; background: rgba(255, 238, 220, .04); }
   .status {
     display: flex; align-items: center; gap: 10px;
-    padding: 11px 14px; border-radius: 12px;
-    background: linear-gradient(135deg, rgba(232, 137, 74, .16), rgba(150, 80, 170, .10)); border: 1px solid var(--line-strong);
-    margin-bottom: 26px; font-weight: 500;
+    padding: 11px 14px;
+    background: linear-gradient(135deg, rgba(232, 137, 74, .16), rgba(150, 80, 170, .10));
+    font-weight: 500;
   }
+  .panel .row { display: flex; align-items: center; gap: 14px; padding: 9px 14px; border-top: 1px solid var(--line); }
+  .panel .row .txt { flex: 1; min-width: 0; }
+  .panel .row .txt b { display: block; font-weight: 500; }
+  .panel .row .txt small { display: block; margin-top: 1px; color: var(--faint); font-size: 12px; }
+  .panel .row .txt small:empty { display: none; }
   .status > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--faint); }
   .status { position: relative; overflow: hidden; }
@@ -92,7 +98,7 @@
   .status[data-state="warn"] .dot { background: var(--bad); }
   @keyframes pulse { 50% { opacity: .35; transform: scale(.8); } }
 
-  section { margin-bottom: 26px; }
+  section { margin-bottom: 18px; }
   h2 { margin: 0 0 10px; font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--faint); }
 
   .field { display: block; margin-bottom: 12px; }
@@ -110,9 +116,9 @@
     outline: 2px solid var(--orange); outline-offset: 2px; border-color: transparent;
   }
 
-  .voices { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .voices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
   button.voice {
-    display: flex; flex-direction: column; align-items: flex-start; gap: 2px; height: auto; padding: 10px 12px;
+    display: flex; align-items: center; justify-content: space-between; gap: 6px; height: 38px; padding: 0 10px;
     text-align: left; font-weight: 500; color: var(--cream);
     background: var(--raise); border: 1px solid var(--line); box-shadow: none;
   }
@@ -123,9 +129,9 @@
   @keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
   .screen.enter { animation: enter .5s var(--ease) both; }
   @keyframes enter { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
-  .voice b { font-weight: 600; font-size: 14px; display: flex; align-items: center; gap: 7px; width: 100%; }
-  .voice small { color: var(--faint); font-size: 12px; font-weight: 400; }
-  .voice .tag { margin-left: auto; font-size: 10px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--orange-hi); }
+  .voice b { font-weight: 600; font-size: 14px; display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
+  .voice small { color: var(--faint); font-size: 11px; font-weight: 400; flex: none; }
+  .voice .tag { margin-left: auto; font-size: 9px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--orange-hi); }
   .voice[aria-checked="true"] {
     background: linear-gradient(135deg, rgba(245, 162, 102, .26), rgba(150, 80, 170, .18));
     border-color: rgba(245, 162, 102, .75);
@@ -167,12 +173,12 @@
   summary::-webkit-details-marker { display: none; }
   summary::after { content: ""; width: 9px; height: 9px; border-right: 2px solid var(--faint); border-bottom: 2px solid var(--faint); transform: rotate(45deg) translate(-2px, -2px); transition: transform .25s var(--ease); }
   details[open] summary::after { transform: rotate(-135deg) translate(-2px, -2px); }
-  details.fold { margin-bottom: 26px; padding: 0 14px; border: 1px solid var(--line); border-radius: 14px; background: rgba(255, 238, 220, .04); }
-  details.fold summary { padding: 14px 0; cursor: default; list-style: none; }
+  details.fold { margin-bottom: 16px; padding: 0 14px; border: 1px solid var(--line); border-radius: 14px; background: rgba(255, 238, 220, .04); }
+  details.fold summary { padding: 11px 0; cursor: default; list-style: none; }
   details.fold summary::after { display: none; }
   details.fold summary:focus-visible { outline: none; }
   details.fold:has(summary:focus-visible) { border-color: rgba(232, 137, 74, .6); }
-  details.fold[open] summary { border-bottom: 1px solid var(--line); margin-bottom: 14px; }
+  details.fold[open] summary { border-bottom: 1px solid var(--line); margin-bottom: 10px; }
   details.fold > section:last-child { margin-bottom: 16px; }
   summary small { margin-left: 8px; margin-right: auto; color: var(--faint); font-weight: 400; font-size: 12px; }
   .adv { padding: 6px 0 4px; }
@@ -232,7 +238,7 @@
   .prow .x { width: 28px; height: 28px; background: none; color: var(--faint); font-size: 16px; }
   .prow .x:hover { color: var(--cream); background: rgba(255, 238, 220, .1); }
   .scroller { margin: 0 -6px; padding: 2px 6px 0; overflow-x: hidden; overflow-y: auto; }
-  .scroller.long { height: 236px; }
+  .scroller.long { height: 170px; }
   .scroller.more { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 22px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 22px), transparent); }
   .scroller::-webkit-scrollbar { width: 8px; }
   .about { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; color: var(--faint); font-size: 12px; }
@@ -328,7 +334,7 @@
   <header>
     <button class="logo" type="button" aria-label="yap-fc"><img src="logo.png" alt=""></button>
     <div>
-      <h1>Yet Another <span class="nb">Phone-bridge</span><br>For Claude</h1>
+      <h1>Yet Another <span class="nb">Phone-bridge</span> For Claude</h1>
       <p>Claude Code phones you when it needs a decision.</p>
     </div>
   </header>
@@ -340,20 +346,19 @@
     </div>
   </section>
 
-  <div class="status" id="statusbox" data-state="busy" role="status" aria-live="polite">
-    <i class="dot"></i><span id="status">Starting...</span><button id="test" class="primary small" type="button" disabled>Try calling me</button>
-  </div>
-
-  <section>
-    <div class="card" id="cc-card">
+  <div class="panel">
+    <div class="status" id="statusbox" data-state="busy" role="status" aria-live="polite">
+      <i class="dot"></i><span id="status">Starting...</span><button id="test" class="primary small" type="button" disabled>Try calling me</button>
+    </div>
+    <div class="row" id="pause-card">
+      <span class="txt"><b id="pause-title">Calls are on</b><small id="pause-sub"></small></span>
+      <button class="ghost small" id="pause" type="button">Pause</button>
+    </div>
+    <div class="row" id="cc-card">
       <span class="txt"><b id="cc-title">Connect Claude Code</b><small id="cc-sub">Lets Claude phone you. Start a new session after.</small></span>
       <button class="primary small" id="connect" type="button">Connect</button>
     </div>
-    <div class="card done" id="pause-card" style="margin-top:10px">
-      <span class="txt"><b id="pause-title">Calls are on</b><small id="pause-sub">Claude can phone you.</small></span>
-      <button class="ghost small" id="pause" type="button">Pause</button>
-    </div>
-  </section>
+  </div>
 
   <details class="fold" id="voice-fold" open>
     <summary>Voice &amp; pronunciation<small id="voice-now"></small></summary>
@@ -434,9 +439,9 @@ function go(screen, editing) {
 
 // friendly names; ids are Kokoro v1.0 speakers (prefix: a/b = American/British, m/f = male/female)
 const looks = { 18: "Puck", 11: "Adam", 12: "Echo", 13: "Eric", 14: "Fenrir", 15: "Liam", 16: "Michael", 17: "Onyx", 3: "Heart", 2: "Bella", 24: "Daniel", 26: "George" };
-function describe(name) {
+function describe(name) { // only what differs from the common case (American, male)
   const code = name.split(" ")[0];
-  return (code[0] === "b" ? "British" : "American") + " · " + (code[1] === "f" ? "Female" : "Male");
+  return [code[0] === "b" ? "UK" : "", code[1] === "f" ? "F" : ""].filter(Boolean).join(" · ");
 }
 function renderVoices() {
   const cur = parseInt($("voice").value, 10);
@@ -444,7 +449,7 @@ function renderVoices() {
     '<button type="button" class="voice' + (id === playing ? " speaking" : "") + (id === waiting ? " loading" : "") +
     '" role="radio" aria-checked="' + (id === cur) + '" data-id="' + id + '" style="--i:' + i + '">' +
     "<b>" + (looks[id] || n) + (id === 18 ? '<span class="tag">Default</span>' : "") +
-    '<i class="eq"><s></s><s></s><s></s><s></s></i></b><small>' + describe(n) + "</small></button>").join("");
+    '<i class="eq"><s></s><s></s><s></s><s></s></i></b>' + (describe(n) ? "<small>" + describe(n) + "</small>" : "") + "</button>").join("");
 }
 function pickVoice(id) { $("voice").value = id; $("voice-now").textContent = looks[id] || ""; renderVoices(); }
 $("voices").classList.add("first"); // staggered entrance on the first render only
@@ -480,12 +485,13 @@ async function refresh() {
   $("status").textContent = ready && !v.connected ? "Ready, but Claude Code isn't connected yet." : v.status;
   const cc = $("cc-card");
   cc.classList.toggle("done", v.connected);
-  $("cc-title").textContent = v.connected ? "Connected to Claude Code" : "Connect Claude Code";
-  $("cc-sub").textContent = v.connected ? "New Claude Code sessions can phone you." : "Lets Claude phone you. Start a new session after.";
+  $("cc-title").textContent = v.connected ? "Claude Code connected" : "Connect Claude Code";
+  $("cc-sub").textContent = v.connected ? "" : "Lets Claude phone you. Start a new session after.";
   $("connect").textContent = v.connected ? "Reconnect" : "Connect";
+  $("connect").className = v.connected ? "ghost small" : "primary small"; // the one primary only while it is the next step
   $("pause-card").classList.toggle("done", !v.paused);
   $("pause-title").textContent = v.paused ? "Calls are paused" : "Calls are on";
-  $("pause-sub").textContent = v.paused ? "Claude can't phone you until you resume." : "Claude can phone you.";
+  $("pause-sub").textContent = v.paused ? "Claude can't phone you until you resume." : "";
   $("pause").textContent = v.paused ? "Resume" : "Pause";
   $("ver").textContent = "yap-fc v" + v.version;
   $("upd-card").hidden = !v.update;

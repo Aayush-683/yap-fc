@@ -180,9 +180,9 @@ pub fn new_vad(m: &Models) -> Result<VoiceActivityDetector> {
     let mut s = SileroVadModelConfig::default();
     s.model = Some(m.p("silero_vad.onnx"));
     s.threshold = 0.5;
-    s.min_silence_duration = 0.6; // end-of-turn = 0.6 s of silence
-    s.min_speech_duration = 0.25;
-    s.max_speech_duration = 25.0;
+    s.min_silence_duration = 0.5; // end-of-turn = 0.5 s of silence
+    s.min_speech_duration = 0.15; // a bare "go" or "yes" is short
+    s.max_speech_duration = 12.0; // a hum can't hold the line for long
     s.window_size = 512;
     let cfg = VadModelConfig {
         silero_vad: s,
@@ -293,6 +293,8 @@ fn prepare_text(text: &str, known: &Known) -> String {
                     '=' => out.push_str(" equals "),
                     '@' => out.push_str(" at "),
                     '#' => out.push_str(" number "),
+                    // quote marks make Kokoro clip the last words of the line and run about 3x slower
+                    '"' | '“' | '”' => {}
                     _ => out.push(ch),
                 }
             }
@@ -432,6 +434,19 @@ mod tests {
         assert_eq!(prepare_text("tally", &k), "t a l e e"); // unknown replacement words are spelled out
         set_pronunciations("");
         assert_eq!(prepare_text("tally", &k), "tally");
+    }
+    #[test]
+    fn readme_is_two_words_not_six_letters() {
+        let k = known(&["the", "read", "me", "to", "do"]);
+        assert_eq!(prepare_text("the readme", &k), "the read me");
+        assert_eq!(prepare_text("README", &k), "read me");
+        assert_eq!(prepare_text("todo", &k), "to do");
+    }
+    #[test]
+    fn quotes_are_dropped() {
+        let k = known(&["say", "thanks", "bye", "hi"]);
+        assert_eq!(prepare_text("say \"thanks, bye\".", &k), "say thanks, bye.");
+        assert_eq!(prepare_text("say “hi”", &k), "say hi");
     }
     #[test]
     fn numbers() {
@@ -583,6 +598,8 @@ fn respell(w: &str) -> Option<&'static str> {
         "redis" => "red is",
         "mongodb" => "mon go D B",
         "tally" => "tally",
+        "readme" => "read me",
+        "todo" => "to do",
         _ => return None,
     })
 }

@@ -52,23 +52,47 @@ impl Wire {
         }
     }
 
-    /// One 20 ms frame of silence, for when nothing is queued.
+    /// Bytes in one queued 20 ms frame: µ-law bytes for PCMU, 16-bit PCM for G.722 (which the
+    /// sender encodes, so one encoder runs for the whole call and the phone's decoder never loses sync).
+    pub fn frame_bytes(self) -> usize {
+        match self {
+            Wire::Pcmu => 160,
+            Wire::G722 => 640,
+        }
+    }
+
+    /// A queued frame of silence, for when nothing is queued.
     pub fn silence(self) -> Vec<u8> {
         match self {
             Wire::Pcmu => vec![0xFF; 160],
-            Wire::G722 => g722_encode(&[0.0; 320 * 8])[7 * 160..].to_vec(), // last frame: encoder settled on zeros
+            Wire::G722 => vec![0; 640],
         }
     }
 }
 
-/// 16 kHz mono samples -> G.722 bytes (fresh encoder), padded with silence to whole 160-byte frames.
-pub fn g722_encode(pcm16k: &[f32]) -> Vec<u8> {
-    let mut s: Vec<i16> = pcm16k.iter().map(|&x| (x.clamp(-1.0, 1.0) * 32767.0) as i16).collect();
-    s.resize(s.len().div_ceil(320) * 320, 0);
-    let mut out = vec![0u8; s.len() / 2 + 1];
-    let n = G722Encoder::new().encode_into(&s, &mut out).unwrap_or(0);
-    out.truncate(n);
-    out
+/// 16 kHz mono samples -> 16-bit little-endian PCM bytes, padded with silence to whole 20 ms frames.
+pub fn pcm16_frames(pcm16k: &[f32]) -> Vec<u8> {
+    let mut b: Vec<u8> = pcm16k.iter().flat_map(|&x| ((x.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes()).collect();
+    b.resize(b.len().div_ceil(640) * 640, 0);
+    b
+}
+
+/// The outbound G.722 encoder of one call; it keeps its state across frames.
+pub struct G722Tx(G722Encoder);
+
+impl G722Tx {
+    pub fn new() -> Self {
+        Self(G722Encoder::new())
+    }
+
+    /// One queued PCM frame -> G.722 bytes.
+    pub fn encode(&mut self, pcm_le: &[u8]) -> Vec<u8> {
+        let s: Vec<i16> = pcm_le.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+        let mut out = vec![0u8; s.len() / 2 + 1];
+        let n = self.0.encode_into(&s, &mut out).unwrap_or(0);
+        out.truncate(n);
+        out
+    }
 }
 
 /// Wire bytes -> 16 kHz f32, stateful (the inbound stream of one call).
@@ -117,16 +141,29 @@ mod tests {
         // 1 kHz + 6 kHz: the 6 kHz only exists at 16 kHz, so it proves the wide band survives
         let tone = |f: f32, i: usize| (i as f32 * 2.0 * std::f32::consts::PI * f / 16000.0).sin();
         let pcm: Vec<f32> = (0..16000).map(|i| 0.3 * tone(1000.0, i) + 0.2 * tone(6000.0, i)).collect();
-        let bytes = g722_encode(&pcm);
+        let mut tx = G722Tx::new();
+        let bytes: Vec<u8> = pcm16_frames(&pcm).chunks(640).flat_map(|f| tx.encode(f)).collect();
         assert_eq!(bytes.len(), 8000);
         let mut d = WireDecoder::new(Wire::G722);
         let back: Vec<f32> = bytes.chunks(160).flat_map(|c| d.decode(c, None)).collect();
         assert_eq!(back.len(), 16000);
         let rms = |x: &[f32]| (x[8000..].iter().map(|v| v * v).sum::<f32>() / 8000.0).sqrt();
         assert!((rms(&back) / rms(&pcm) - 1.0).abs() < 0.25, "{} vs {}", rms(&back), rms(&pcm));
-        let mut d = WireDecoder::new(Wire::G722); // fresh: the idle frame is only played after silence
-        let s = d.decode(&Wire::G722.silence(), None);
-        assert!(s.iter().all(|v| v.abs() < 0.01));
+    }
+    #[test]
+    fn idle_silence_after_speech_stays_quiet() {
+        // the same encoder keeps running through the gap, so the decoder stays in sync and the tail is quiet
+        let tone: Vec<f32> = (0..16000).map(|i| 0.3 * (i as f32 * 2.0 * std::f32::consts::PI * 700.0 / 16000.0).sin()).collect();
+        let mut tx = G722Tx::new();
+        let mut bytes: Vec<u8> = pcm16_frames(&tone).chunks(640).flat_map(|f| tx.encode(f)).collect();
+        for _ in 0..100 {
+            bytes.extend(tx.encode(&Wire::G722.silence()));
+        }
+        let mut d = WireDecoder::new(Wire::G722);
+        let back: Vec<f32> = bytes.chunks(160).flat_map(|c| d.decode(c, None)).collect();
+        let tail = &back[back.len() - 16000..]; // the last second of silence
+        let rms = (tail.iter().map(|v| v * v).sum::<f32>() / tail.len() as f32).sqrt();
+        assert!(rms < 0.001, "idle tail rms {rms}");
     }
     #[test]
     fn roundtrip_is_close() {

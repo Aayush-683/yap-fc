@@ -1,5 +1,5 @@
 //! One phone call: SIP (rsipstack) + SDES-SRTP media (rustrtc) + half-duplex turn taking.
-use crate::codec::{g722_encode, Wire, WireDecoder};
+use crate::codec::{pcm16_frames, G722Tx, Wire, WireDecoder};
 use crate::speech::{f32_to_ulaw, new_vad, resample, Models, Stt, Tts};
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
@@ -27,9 +27,9 @@ use tracing::{info, warn};
 const RATE: u32 = 8000;
 const FRAME: usize = 160; // 20 ms
 const TAIL_MUTE: Duration = Duration::from_millis(300);
-const WAIT_FOR_SPEECH: Duration = Duration::from_secs(20);
+const WAIT_FOR_SPEECH: Duration = Duration::from_secs(12);
 const MAX_LISTEN: Duration = Duration::from_secs(90);
-const MIN_PATIENCE_MS: f32 = 800.0; // quiet after a segment before we take it as their whole turn
+const MIN_PATIENCE_MS: f32 = 500.0; // quiet after a segment before we take it as their whole turn
 const UNFINISHED_WAIT: Duration = Duration::from_millis(1500); // extra wait when the sentence trails off
 
 /// True when the text ends mid-sentence: a trailing "...", comma or dash, or a word that never ends a sentence.
@@ -39,9 +39,9 @@ fn unfinished(text: &str) -> bool {
         return true;
     }
     // only words that cannot end a sentence ("it", "you", "so", "that" can, so they are left out)
-    const DANGLING: [&str; 30] = [
+    const DANGLING: [&str; 32] = [
         "a", "an", "the", "in", "on", "at", "to", "of", "and", "or", "but", "if", "with", "for", "from", "i", "i'll", "i'm", "my",
-        "because", "your", "as", "by", "into", "than", "um", "uh", "is", "are", "was",
+        "because", "your", "as", "by", "into", "than", "um", "uh", "is", "are", "was", "until", "till",
     ];
     let last = t.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '\'').rsplit(|c: char| c.is_whitespace()).next().unwrap_or("");
     let ended = t.ends_with('.') || t.ends_with('!') || t.ends_with('?');
@@ -217,18 +217,42 @@ impl Call {
         let out: Arc<Mutex<VecDeque<Vec<u8>>>> = Default::default();
         let (out2, tok2) = (out.clone(), token.clone());
         let idle = wire.silence();
+        let mut tx = (wire == Wire::G722).then(G722Tx::new);
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_millis(20));
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            // a stalled tick is caught up with a burst, never skipped: a gap in the stream is what
+            // the phone hears as the voice cutting out
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Burst);
+            let (started, mut n, mut worst) = (Instant::now(), 0u64, 0i64);
             let mut ts: u32 = 0;
+            let mut tap: Option<Vec<f32>> = (std::env::var("YAPFC_DUMP").as_deref() == Ok("1")).then(Vec::new); // debug: what we really send
             loop {
                 tokio::select! { _ = tick.tick() => {}, _ = tok2.cancelled() => break }
-                let data = out2.lock().unwrap().pop_front().unwrap_or_else(|| idle.clone());
+                let late = started.elapsed().as_millis() as i64 - n as i64 * 20;
+                n += 1;
+                if late > 60 && late > worst {
+                    worst = late;
+                    warn!("audio sender {late} ms late (the voice can break up)");
+                }
+                let mut data = out2.lock().unwrap().pop_front().unwrap_or_else(|| idle.clone());
+                if let Some(t) = tap.as_mut() {
+                    if wire == Wire::G722 {
+                        t.extend(data.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0));
+                    } else {
+                        t.extend(data.iter().map(|&b| crate::codec::ulaw_to_linear(b) as f32 / 32768.0));
+                    }
+                }
+                if let Some(t) = tx.as_mut() {
+                    data = t.encode(&data);
+                }
                 let f = AudioFrame { rtp_timestamp: ts, clock_rate: RATE, data: Bytes::from(data), ..Default::default() };
                 if source.send_audio(f).is_err() {
                     break;
                 }
                 ts = ts.wrapping_add(FRAME as u32);
+            }
+            if let Some(t) = tap.filter(|t| !t.is_empty()) {
+                dump_wav(&t, if wire == Wire::G722 { 16_000 } else { RATE }, "out");
             }
         });
 
@@ -300,7 +324,7 @@ impl Call {
 
     /// Audio that arrived while nobody was listening (the agent was thinking between turns).
     /// If it holds speech it is kept for the next `listen` instead of being thrown away.
-    fn stash_gap(&mut self) -> Result<()> {
+    pub fn stash_gap(&mut self) -> Result<()> {
         let mut audio: Vec<f32> = Vec::new();
         while let Ok(frame) = self.inbound.try_recv() {
             audio.extend(frame);
@@ -330,6 +354,21 @@ impl Call {
         Ok(())
     }
 
+    /// Forgets speech kept from the gap (it was only an echo or noise).
+    pub fn drop_gap(&mut self) {
+        self.carry.clear();
+        self.spoke_in_gap = false;
+    }
+
+    /// What the user said while nobody was listening (empty if nothing was kept).
+    pub async fn gap_words(&self) -> Result<String> {
+        if !self.spoke_in_gap || self.carry.is_empty() {
+            return Ok(String::new());
+        }
+        let (sp, s) = (self.speech.clone(), self.carry.clone());
+        Ok(tokio::task::spawn_blocking(move || sp.stt.lock().unwrap().transcribe(&s)).await?)
+    }
+
     /// Speaks `text` (blocking until it has been played). The user can talk over it
     /// (barge-in, `self.interrupted`); `YAPFC_BARGE_IN=0` mutes the mic instead (half-duplex).
     pub async fn say(&mut self, text: &str) -> Result<()> {
@@ -338,16 +377,26 @@ impl Call {
         self.interrupted = false;
         self.stash_gap()?;
         let t0 = Instant::now();
-        // synthesize sentence by sentence: the first one starts playing while the rest renders
-        'sent: for sentence in split_sentences(text) {
+        // synthesize sentence by sentence: the first one starts playing while the rest renders, but
+        // only once the audio in hand outlasts what is left to render (a slow moment on this machine
+        // must never leave a gap in the middle of a line)
+        let sentences = split_sentences(text);
+        let total_chars: usize = sentences.iter().map(|s| s.len()).sum();
+        let (mut done_chars, mut synth_secs, mut audio_secs) = (0usize, 0f32, 0f32);
+        let mut held: Vec<Vec<u8>> = Vec::new();
+        let mut released = false;
+        let lens: Vec<usize> = sentences.iter().map(|s| s.len()).collect();
+        'sent: for (i, sentence) in sentences.into_iter().enumerate() {
             if self.is_ended() {
                 break;
             }
-            let (sp, wire) = (self.speech.clone(), self.wire);
+            let chars = sentence.len();
+            let next_chars = lens.get(i + 1).copied().unwrap_or(0);
+            let (sp, wire, st) = (self.speech.clone(), self.wire, Instant::now());
             let mut synth = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
                 let (s, rate) = sp.tts.lock().unwrap().speak(&sentence)?;
                 if wire == Wire::G722 {
-                    return Ok(g722_encode(&resample(&s, rate, 16000)));
+                    return Ok(pcm16_frames(&resample(&s, rate, 16000)));
                 }
                 // soft (default): detour via 6 kHz rolls off the harsh highs; YAPFC_SOFT=0 disables
                 let s8 = if std::env::var("YAPFC_SOFT").as_deref() == Ok("0") {
@@ -370,13 +419,33 @@ impl Call {
                     }
                 }
             };
-            info!("tts {:?} since say started: {:.1}s of audio", t0.elapsed(), ulaw.len() as f32 / RATE as f32);
-            let mut q = self.out.lock().unwrap();
-            for c in ulaw.chunks(FRAME) {
+            let secs = ulaw.len() as f32 / (self.wire.frame_bytes() as f32 * 50.0);
+            info!("tts {:?} since say started: {:.1}s of audio, this sentence took {:?} (RTF {:.2})", t0.elapsed(), secs, st.elapsed(), st.elapsed().as_secs_f32() / secs.max(0.1));
+            for c in ulaw.chunks(self.wire.frame_bytes()) {
                 let mut f = c.to_vec();
-                f.resize(FRAME, if self.wire == Wire::G722 { 0 } else { 0xFF });
-                q.push_back(f);
+                f.resize(self.wire.frame_bytes(), if self.wire == Wire::G722 { 0 } else { 0xFF });
+                held.push(f);
             }
+            done_chars += chars;
+            synth_secs += st.elapsed().as_secs_f32();
+            audio_secs += secs;
+            let rest_chars = total_chars.saturating_sub(done_chars) as f32;
+            // from this line's own speed so far: audio left to render, and the time that takes
+            let rtf = synth_secs / audio_secs.max(0.1);
+            let rest_audio = rest_chars * audio_secs / done_chars.max(1) as f32;
+            let next_synth = rtf * next_chars as f32 * audio_secs / done_chars.max(1) as f32;
+            // no gap if what we hold covers the next sentence, and (when we render slower than we play) the shortfall
+            // fast machine (RTF well under 1): playback can never catch up with synthesis, so never hold
+            let need = if rtf < 0.7 { 0.0 } else { next_synth.max(rtf * rest_audio - rest_audio) * 1.15 };
+            if released || held.len() as f32 * 0.02 >= need {
+                self.out.lock().unwrap().extend(held.drain(..));
+                released = true;
+            } else {
+                info!("holding playback: {:.1}s in hand, about {:.1}s still to render", held.len() as f32 * 0.02, need);
+            }
+        }
+        if !self.interrupted && !self.is_ended() {
+            self.out.lock().unwrap().extend(held.drain(..)); // whatever is left
         }
         while !self.interrupted && !self.out.lock().unwrap().is_empty() && !self.is_ended() {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -395,6 +464,18 @@ impl Call {
         Ok(())
     }
 
+    /// Queues pre-rendered 16 kHz audio and returns at once: no synthesis, no waiting for it to play.
+    pub fn play_cached(&self, pcm16k: &[f32]) {
+        let bytes = if self.wire == Wire::G722 { pcm16_frames(pcm16k) } else { f32_to_ulaw(&resample(pcm16k, 16000, RATE)) };
+        let (fb, pad) = (self.wire.frame_bytes(), if self.wire == Wire::G722 { 0 } else { 0xFF });
+        let mut q = self.out.lock().unwrap();
+        for c in bytes.chunks(fb) {
+            let mut f = c.to_vec();
+            f.resize(fb, pad);
+            q.push_back(f);
+        }
+    }
+
     /// Listens for one turn. `Ok(None)` = silence.
     pub async fn listen(&mut self) -> Result<Option<String>> {
         let vad = new_vad(&self.speech.models)?;
@@ -406,6 +487,8 @@ impl Call {
         let mut quiet_since: Option<Instant> = None;
         // when the sentence trails off ("I'll be back in a..."), wait a bit more for the rest
         let (mut extra, mut tried, mut early) = (None::<Instant>, false, None::<(String, usize)>);
+        let mut pre: Option<(tokio::task::JoinHandle<String>, usize)> = None; // STT started when the segment closed
+        let mut pre_done: Option<(String, usize)> = None; // ...and its text once it has finished
         'outer: loop {
             if self.is_ended() || start.elapsed() > MAX_LISTEN {
                 break;
@@ -433,6 +516,14 @@ impl Call {
                         vad.pop();
                     }
                     quiet_since = Some(Instant::now());
+                    let rms = (samples.iter().map(|v| v * v).sum::<f32>() / samples.len().max(1) as f32).sqrt();
+                    info!("segment closed: {:.1}s heard so far, rms {:.3}", samples.len() as f32 / 16_000.0, rms);
+                    if !tried {
+                        // transcribe now, while we wait out the patience: if nothing more arrives the text is ready
+                        let (sp, s) = (self.speech.clone(), samples.clone());
+                        pre = Some((tokio::task::spawn_blocking(move || sp.stt.lock().unwrap().transcribe(&s)), samples.len()));
+                        pre_done = None;
+                    }
                 } else if vad.detected() {
                     quiet_since = None; // they started again: keep listening
                     extra = None;
@@ -441,12 +532,34 @@ impl Call {
             if let Some(q) = quiet_since {
                 let secs = samples.len() as f32 / 16_000.0;
                 let patience = Duration::from_millis((MIN_PATIENCE_MS + 120.0 * secs).clamp(MIN_PATIENCE_MS, 1400.0) as u64);
-                if q.elapsed() >= patience {
+                if pre.as_ref().is_some_and(|(h, _)| h.is_finished()) {
+                    let (h, n) = pre.take().unwrap();
+                    pre_done = Some((h.await?, n));
+                }
+                // a clean sentence needs less patience: not before 250 ms, and not when it ends on a hedge
+                // ("..., you know.") that Whisper gave a period but that people carry on after
+                let complete = !tried
+                    && q.elapsed() >= Duration::from_millis(250)
+                    && matches!(&pre_done, Some((t, n)) if *n == samples.len() && ends_sentence(t) && !unfinished(t) && !hedged(t));
+                if complete || q.elapsed() >= patience {
                     if tried {
                         break 'outer;
                     }
-                    let (sp, s) = (self.speech.clone(), samples.clone());
-                    let text = tokio::task::spawn_blocking(move || sp.stt.lock().unwrap().transcribe(&s)).await?;
+                    let text = match (pre_done.take(), pre.take()) {
+                        (Some((t, n)), _) if n == samples.len() => t,
+                        (_, Some((h, n))) if n == samples.len() => h.await?,
+                        _ => {
+                            let (sp, s) = (self.speech.clone(), samples.clone());
+                            tokio::task::spawn_blocking(move || sp.stt.lock().unwrap().transcribe(&s)).await?
+                        }
+                    };
+                    if text.trim().is_empty() {
+                        // a cough or hum, not words: forget it, so the wait-for-speech deadline still applies
+                        info!("heard {:.1}s of noise, ignoring it", samples.len() as f32 / 16_000.0);
+                        samples.clear();
+                        (speech_seen, quiet_since, early) = (None, None, None);
+                        continue 'outer;
+                    }
                     let trails = unfinished(&text);
                     info!("stt (early) -> {:?}{}", text, if trails { ", sentence unfinished, waiting a bit more" } else { "" });
                     early = Some((text, samples.len()));
@@ -471,6 +584,9 @@ impl Call {
         if samples.is_empty() {
             return Ok(None);
         }
+        if std::env::var("YAPFC_DUMP").as_deref() == Ok("1") {
+            dump_wav(&samples, 16_000, "in");
+        }
         let text = match early {
             Some((t, n)) if n == samples.len() => t, // nothing new since the early look
             _ => {
@@ -486,6 +602,14 @@ impl Call {
     }
 
     pub async fn hangup(self) {
+        // what the phone reported about our audio (loss, jitter), to tell our side from the network's
+        if let Ok(r) = self.pc.get_stats().await {
+            for e in r.entries.iter().filter(|e| format!("{:?}", e.kind).contains("Rtp")) {
+                info!("rtp stats {e}");
+            }
+        }
+        // let the phone's jitter buffer play out the last word before the BYE cuts it
+        tokio::time::sleep(Duration::from_millis(400)).await;
         if !self.is_ended() {
             if let Err(e) = self.dialog.bye().await {
                 warn!("bye: {e}");
@@ -513,6 +637,33 @@ async fn serve_incoming(dl: Arc<DialogLayer>, mut incoming: TransactionReceiver)
 }
 
 /// Splits after `. ! ?` followed by whitespace; never returns an empty list for non-empty text.
+/// True when the sentence ends on a hedge people usually continue after, so its period is not trusted.
+fn hedged(t: &str) -> bool {
+    const HEDGES: [&str; 8] = ["you know", "i mean", "you see", "or something", "and stuff", "kind of", "sort of", "like"];
+    let t = t.trim_end_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+    HEDGES.iter().any(|h| t == *h || t.ends_with(&format!(" {h}")))
+}
+
+/// True when the text ends a sentence (. ? !), not an ellipsis.
+fn ends_sentence(t: &str) -> bool {
+    let t = t.trim_end();
+    (t.ends_with('.') && !t.ends_with("..")) || t.ends_with('?') || t.ends_with('!')
+}
+
+/// Debug aid (`YAPFC_DUMP=1`): saves what the engine heard in a turn as a 16 kHz WAV.
+fn dump_wav(x: &[f32], rate: u32, tag: &str) {
+    let dir = std::path::Path::new(&std::env::var("APPDATA").or_else(|_| std::env::var("HOME")).unwrap_or_default()).join("yap-fc").join("turns");
+    let pcm: Vec<u8> = x.iter().flat_map(|&v| ((v.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes()).collect();
+    let mut w = b"RIFF".to_vec();
+    for part in [&(36 + pcm.len() as u32).to_le_bytes()[..], b"WAVEfmt ", &16u32.to_le_bytes(), &1u16.to_le_bytes(), &1u16.to_le_bytes(), &rate.to_le_bytes(), &(rate * 2).to_le_bytes(), &2u16.to_le_bytes(), &16u16.to_le_bytes(), b"data", &(pcm.len() as u32).to_le_bytes(), &pcm] {
+        w.extend_from_slice(part);
+    }
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    if std::fs::create_dir_all(&dir).is_ok() && std::fs::write(dir.join(format!("{tag}-{ms}.wav")), w).is_ok() {
+        info!("dumped the turn to {}", dir.join(format!("{tag}-{ms}.wav")).display());
+    }
+}
+
 fn split_sentences(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
@@ -520,8 +671,13 @@ fn split_sentences(text: &str) -> Vec<String> {
     while let Some(c) = chars.next() {
         cur.push(c);
         let end = chars.peek().map_or(true, |n| n.is_whitespace());
-        // long sentences also break at commas (>= 6 words in), so the first audio starts sooner
-        if end && (matches!(c, '.' | '!' | '?') || (c == ',' && cur.split_whitespace().count() >= 6)) {
+        // a comma also breaks a sentence so the first audio starts sooner: the first chunk after 2+ words
+        // (when 3+ follow), later ones after 6+
+        let comma = c == ',' && end && {
+            let w = cur.split_whitespace().count();
+            w >= 6 || (out.is_empty() && w >= 2 && chars.clone().collect::<String>().split_whitespace().count() >= 3)
+        };
+        if end && (matches!(c, '.' | '!' | '?') || comma) {
             out.push(std::mem::take(&mut cur));
         }
     }
@@ -532,7 +688,19 @@ fn split_sentences(text: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{split_sentences, unfinished};
+    use super::{ends_sentence, hedged, split_sentences, unfinished};
+    #[test]
+    fn hedges_are_not_trusted_endings() {
+        assert!(hedged("It is working, you know.") && hedged("I like it or something.") && hedged("Kind of."));
+        assert!(!hedged("I did not know.") && !hedged("Looks good to me.") && !hedged("Deploy it."));
+    }
+    #[test]
+    fn first_clause_splits_at_a_comma() {
+        assert_eq!(split_sentences("Okay sure, I can look into that."), ["Okay sure,", " I can look into that."]);
+        assert_eq!(split_sentences("Sure, I can look into that.").len(), 1, "one word before the comma");
+        assert_eq!(split_sentences("Okay, thanks.").len(), 1, "too short after the comma");
+        assert!(ends_sentence("Yes.") && ends_sentence("Really?") && !ends_sentence("Alright,") && !ends_sentence("Well...") && !ends_sentence("All"));
+    }
     #[test]
     fn spots_unfinished_sentences() {
         for t in ["I'll be back in a", "Well...", "so, I think,", "and", "I was going to"] {
