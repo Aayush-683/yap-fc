@@ -433,17 +433,21 @@ async fn connect_claude(handle: AppHandle) -> Result<String, String> {
     let mcp = mcp.to_string_lossy().trim_start_matches(r"\\?\").to_string();
     tauri::async_runtime::spawn_blocking(move || {
         let run = |args: &[&str]| {
-            let mut c = if cfg!(windows) { std::process::Command::new("cmd") } else { std::process::Command::new("claude") };
             if cfg!(windows) {
+                let mut c = std::process::Command::new("cmd");
                 c.args(["/C", "claude"]);
                 #[cfg(windows)]
                 std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
+                return c.args(args).output();
             }
-            c.args(args).output()
+            // a GUI app on macOS/Linux has no shell PATH, so ask the user's own shell to find claude
+            let sh = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+            std::process::Command::new(sh).args(["-ilc", "claude \"$@\"", "claude"]).args(args).output()
         };
         let _ = run(&["mcp", "remove", "yap-fc", "--scope", "user"]);
         match run(&["mcp", "add", "yap-fc", "--scope", "user", "--", &mcp]) {
             Ok(o) if o.status.success() => Ok("Connected. Start a new Claude Code session to use it.".to_string()),
+            Ok(o) if o.status.code() == Some(127) => Err("Claude Code isn't installed or isn't on your PATH.".to_string()),
             Ok(o) => Err(format!("Claude Code said: {}", String::from_utf8_lossy(&o.stderr).trim())),
             Err(_) => Err("Claude Code isn't installed or isn't on your PATH.".to_string()),
         }
