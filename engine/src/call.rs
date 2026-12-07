@@ -17,7 +17,7 @@ use rustrtc::config::{AudioCapability, Keying, MediaCapabilities};
 use rustrtc::media::{sample_track, AudioFrame, MediaKind, MediaSample, MediaStreamTrack};
 use rustrtc::{PeerConnection, RtcConfiguration, RtpCodecParameters, SdpType, SessionDescription};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -91,6 +91,7 @@ pub struct Call {
     out: Arc<Mutex<VecDeque<Vec<u8>>>>,
     muted: Arc<AtomicBool>,
     ended: Arc<AtomicBool>,
+    voice: Arc<AtomicU64>, // when (ms) the user's voice was last loud on the line
     inbound: UnboundedReceiver<Vec<f32>>, // 16 kHz, decoded from whatever the wire carries
     /// The codec the phone agreed to.
     pub wire: Wire,
@@ -367,7 +368,8 @@ impl Call {
             .track();
         let (tx, inbound) = tokio::sync::mpsc::unbounded_channel();
         let muted = Arc::new(AtomicBool::new(false));
-        let (muted2, ended3, tok3) = (muted.clone(), ended.clone(), token.clone());
+        let voice = Arc::new(AtomicU64::new(0));
+        let (muted2, ended3, tok3, voice2) = (muted.clone(), ended.clone(), token.clone(), voice.clone());
         tokio::spawn(async move {
             let mut dec = WireDecoder::new(wire); // decode every frame, even muted ones, to keep its state
             loop {
@@ -375,6 +377,9 @@ impl Call {
                     r = rx_track.recv() => match r {
                         Ok(MediaSample::Audio(f)) => {
                             let pcm = dec.decode(&f.data, f.payload_type);
+                            if (pcm.iter().map(|v| v * v).sum::<f32>() / pcm.len().max(1) as f32).sqrt() > 0.02 {
+                                voice2.store(now_ms(), SeqCst);
+                            }
                             if !muted2.load(SeqCst) && tx.send(pcm).is_err() { break; }
                         }
                         Ok(_) => {}
@@ -385,7 +390,7 @@ impl Call {
             }
         });
 
-        let call = Call { pc, dialog, token, out, muted, ended, inbound, wire, via, udp_fallback: false, local_ip: local_ip.to_string(), speech, interrupted: false, spoke_in_gap: false, unfinished: false, carry: Vec::new(), _timers: crate::perf::fast_timers() };
+        let call = Call { pc, dialog, token, out, muted, ended, voice, inbound, wire, via, udp_fallback: false, local_ip: local_ip.to_string(), speech, interrupted: false, spoke_in_gap: false, unfinished: false, carry: Vec::new(), _timers: crate::perf::fast_timers() };
         tokio::time::sleep(Duration::from_millis(400)).await; // let the audio path settle
         Ok(call)
     }
@@ -565,6 +570,11 @@ impl Call {
         Ok(())
     }
 
+    /// True while the user is talking (or just was): a filler must not cut over them.
+    pub fn user_talking(&self) -> bool {
+        now_ms().saturating_sub(self.voice.load(SeqCst)) < 800
+    }
+
     /// Queues pre-rendered 16 kHz audio and returns at once: no synthesis, no waiting for it to play.
     pub fn play_cached(&self, pcm16k: &[f32]) {
         let bytes = if self.wire == Wire::G722 { pcm16_frames(pcm16k) } else { f32_to_ulaw(&resample(pcm16k, 16000, RATE)) };
@@ -641,7 +651,7 @@ impl Call {
                 // ("..., you know.") that Whisper gave a period but that people carry on after
                 let complete = !tried
                     && q.elapsed() >= Duration::from_millis(250)
-                    && matches!(&pre_done, Some((t, n)) if *n == samples.len() && ends_sentence(t) && !unfinished(t) && !hedged(t));
+                    && matches!(&pre_done, Some((t, n)) if *n == samples.len() && ends_sentence(t) && !unfinished(t) && !hedged(t) && !continuation(t));
                 if complete || q.elapsed() >= patience {
                     if tried {
                         break 'outer;
@@ -759,10 +769,20 @@ fn hedged(t: &str) -> bool {
     HEDGES.iter().any(|h| t == *h || t.ends_with(&format!(" {h}")))
 }
 
+/// True when the text starts lower-case: Whisper's mark for the tail of a sentence ("of the other one."),
+/// so its period is not trusted as an end of turn.
+fn continuation(t: &str) -> bool {
+    t.trim_start().chars().next().is_some_and(|c| c.is_lowercase())
+}
+
 /// True when the text ends a sentence (. ? !), not an ellipsis.
 fn ends_sentence(t: &str) -> bool {
     let t = t.trim_end();
     (t.ends_with('.') && !t.ends_with("..")) || t.ends_with('?') || t.ends_with('!')
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
 /// Debug aid (`YAPFC_DUMP=1`): saves what the engine heard in a turn as a 16 kHz WAV.
@@ -798,6 +818,11 @@ fn split_sentences(text: &str) -> Vec<String> {
     }
     out.push(cur);
     out.retain(|s| s.chars().any(|c| c.is_alphanumeric()));
+    // a lone trailing word ("Thanks.") renders alone with padding and a stretched vowel: keep it with its line
+    if out.len() > 1 && out.last().is_some_and(|s| s.split_whitespace().count() == 1) {
+        let last = out.pop().unwrap();
+        out.last_mut().unwrap().push_str(&last);
+    }
     out
 }
 
@@ -822,6 +847,16 @@ mod tests {
         assert!(ends_sentence("Yes.") && ends_sentence("Really?") && !ends_sentence("Alright,") && !ends_sentence("Well...") && !ends_sentence("All"));
     }
     #[test]
+    fn a_lowercase_start_is_a_sentence_tail() {
+        assert!(super::continuation("of the other one.") && super::continuation(" and then."));
+        assert!(!super::continuation("Of course.") && !super::continuation("42 items.") && !super::continuation(""));
+    }
+    #[test]
+    fn a_lone_last_word_joins_the_line_before() {
+        assert_eq!(split_sentences("Dry run first. Thanks."), ["Dry run first. Thanks."]);
+        assert_eq!(split_sentences("Yes. Dry run first."), ["Yes.", " Dry run first."]);
+    }
+    #[test]
     fn spots_unfinished_sentences() {
         for t in ["I'll be back in a", "Well...", "so, I think,", "and", "I was going to"] {
             assert!(unfinished(t), "{t}");
@@ -832,7 +867,7 @@ mod tests {
     }
     #[test]
     fn splits_and_keeps_text() {
-        assert_eq!(split_sentences("Hi there. Done? Yes!"), ["Hi there.", " Done?", " Yes!"]);
+        assert_eq!(split_sentences("Hi there. Done? Yes!"), ["Hi there.", " Done? Yes!"]);
         assert_eq!(split_sentences("version 1.2 is out"), ["version 1.2 is out"]);
         assert!(split_sentences("...").is_empty());
         assert_eq!(split_sentences("Well, sure. One two three four five six, then seven"), ["Well, sure.", " One two three four five six,", " then seven"]);

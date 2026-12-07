@@ -98,12 +98,14 @@ async fn turn(call: &mut Call, text: &str, steer: bool) -> String {
         return "[CALL ENDED]".into();
     }
     let mut steered = false;
+    let mut raw = String::new();
     if steer {
         let _ = call.stash_gap();
         let said = call.gap_words().await.unwrap_or_default();
         if said.split_whitespace().count() >= 2 && !is_filler_echo(&said) {
             tracing::info!("steer: the user kept talking ({said:?}), not speaking {text:?}");
             steered = true;
+            raw = said;
             call.interrupted = false;
         } else if !said.is_empty() {
             call.drop_gap(); // an echo of our own filler, or one stray word
@@ -131,6 +133,10 @@ async fn turn(call: &mut Call, text: &str, steer: bool) -> String {
             let mut pre = String::new();
             if steered {
                 pre.push_str(&format!("[NOT SPOKEN: you were going to say \"{text}\"; the user kept talking. Reply to all of it in one short line and do not mention the cut] "));
+                // the whole stretch heard while thinking is transcribed in one go, the turn's text in pieces: give both
+                if norm(&raw) != norm(&r.trim_start_matches("User replied: ").replace('"', "")) {
+                    pre.push_str(&format!("[heard while you were thinking, may be more complete: \"{}\"] ", raw.replace('"', "")));
+                }
             } else if gap {
                 pre.push_str("[user was speaking while you were thinking; their words below may answer an earlier turn] ");
             }
@@ -241,16 +247,24 @@ fn arm_filler(app: Arc<App>) {
             if app.gen.load(SeqCst) != g {
                 return;
             }
-            let mut slot = app.call.lock().await;
-            if app.gen.load(SeqCst) != g {
-                return;
-            }
-            let Some(call) = slot.as_mut() else { return };
-            if call.is_ended() {
-                return;
-            }
-            if let Some(lines) = app.fillers[tier].get().filter(|l| !l.is_empty()) {
-                call.play_cached(&pick(lines, tier).1);
+            // never over the user: if they are talking, wait for a gap (up to ~12 s) before the filler
+            for _ in 0..30 {
+                let slot = app.call.lock().await;
+                if app.gen.load(SeqCst) != g {
+                    return;
+                }
+                let Some(call) = slot.as_ref() else { return };
+                if call.is_ended() {
+                    return;
+                }
+                if !call.user_talking() {
+                    if let Some(lines) = app.fillers[tier].get().filter(|l| !l.is_empty()) {
+                        call.play_cached(&pick(lines, tier).1);
+                    }
+                    break;
+                }
+                drop(slot);
+                tokio::time::sleep(Duration::from_millis(400)).await;
             }
         }
     });

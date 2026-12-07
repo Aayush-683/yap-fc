@@ -443,6 +443,12 @@ mod tests {
         assert_eq!(prepare_text("todo", &k), "to do");
     }
     #[test]
+    fn dev_and_prod_are_not_spelled_out() {
+        let k = known(&["for", "development", "production"]);
+        assert_eq!(prepare_text("for dev.", &k), "for development.");
+        assert_eq!(prepare_text("for prod", &k), "for production");
+    }
+    #[test]
     fn quotes_are_dropped() {
         let k = known(&["say", "thanks", "bye", "hi"]);
         assert_eq!(prepare_text("say \"thanks, bye\".", &k), "say thanks, bye.");
@@ -600,6 +606,10 @@ fn respell(w: &str) -> Option<&'static str> {
         "tally" => "tally",
         "readme" => "read me",
         "todo" => "to do",
+        // Kokoro has no sound for these and spells them out; the long forms mean the same
+        "dev" => "development",
+        "devs" => "developers",
+        "prod" => "production",
         _ => return None,
     })
 }
