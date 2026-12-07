@@ -11,7 +11,7 @@ or people names) the way they SOUND, e.g. \"cube control\" not \"kubectl\", \"po
 \"S Q L\" not \"SQL\". If you are unsure how something is pronounced, describe it instead of naming it. \
 Replies: User replied: \"...\" | [SILENCE] (they said nothing: check in once, in your own words, on whether they are still there or it is a bad moment, then wait; never hang up on one silence) | [INTERRUPTED] (something cut in but no clear words were caught, maybe background noise or someone else in the room: do not hang up, check in naturally on whether now works for them and wait; if not, ask when to call back or offer a text, then end) | [NO ANSWER] (they did \
 not pick up, do not retry immediately) | [CALL ENDED] (they hung up). A \"[user talked over you ...]\" prefix \
-means they interrupted: answer what they said, do not repeat yourself. A \"[NOT SPOKEN: ...]\" prefix means your last message was never played because the user kept talking: answer everything they said in one short reply and do not mention the interruption. A \"[their sentence may be unfinished ...]\" or \
+means they interrupted: answer what they said, do not repeat yourself. A \"[NETWORK PROBLEM ...]\" reply means the call could not be made because the user's current network blocks it: do not retry, and tell the user in your next chat reply (text only) to switch network or use a phone hotspot. A \"[NETWORK NOTE ...]\" line means the network may be flaky: tell the user once, in text, what to expect, never on the call. A \"[NOT SPOKEN: ...]\" prefix means your last message was never played because the user kept talking: answer everything they said in one short reply and do not mention the interruption. A \"[their sentence may be unfinished ...]\" or \
 \"[user was speaking while you were thinking ...]\" prefix means you may have caught only part of what they said: never hang \
 up or act on it as a final answer. Say one short acknowledgement in your own words that invites them to carry on and wait, but only while their answer is still missing. \
 END CALLS CLEANLY: once they have answered what you called about, or say bye, thanks, that's all, we're done or anything that sounds like wrapping up, \
@@ -53,6 +53,16 @@ fn tools() -> Value {
     ])
 }
 
+/// A network note is meant for the user once per session (one wrapper process = one session).
+fn once_per_session(text: String) -> String {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    static SHOWN: AtomicBool = AtomicBool::new(false);
+    if !text.contains("[NETWORK NOTE]") || !SHOWN.swap(true, SeqCst) {
+        return text;
+    }
+    text.lines().filter(|l| !l.starts_with("[NETWORK NOTE]")).collect::<Vec<_>>().join("\n")
+}
+
 fn forward(route: &str, args: &Value) -> String {
     let base = std::env::var("YAPFC_URL").unwrap_or("http://127.0.0.1:7788".into());
     let token = match yapfc_engine::config::load_or_create_token() {
@@ -88,7 +98,7 @@ fn handle(msg: &Value) -> Option<Value> {
             if !["call_start", "converse", "say", "call_end", "update"].contains(&name) {
                 return Some(json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": format!("unknown tool {name}")}}));
             }
-            let text = forward(name, &args);
+            let text = once_per_session(forward(name, &args));
             json!({"content": [{"type": "text", "text": text}], "isError": text.starts_with("[ERROR]")})
         }
         "ping" => json!({}),
@@ -121,5 +131,12 @@ mod tests {
         assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 5);
         let bad = handle(&json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"nope"}})).unwrap();
         assert_eq!(bad["error"]["code"], -32602);
+    }
+    #[test]
+    fn network_note_is_said_once() {
+        let first = once_per_session("hi\n[NETWORK NOTE] flaky".into());
+        assert!(first.contains("[NETWORK NOTE]"));
+        let second = once_per_session("hello\n[NETWORK NOTE] flaky".into());
+        assert_eq!(second, "hello");
     }
 }

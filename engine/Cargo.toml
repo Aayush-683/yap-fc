@@ -20,6 +20,9 @@ ureq = { version = "2", default-features = false, features = ["json"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 audio-codec = { version = "0.4.14", default-features = false, features = ["std"] }
+rustls-native-certs = "0.8"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+base64 = "0.22"
 
 [[bin]]
 name = "spike"

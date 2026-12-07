@@ -11,7 +11,7 @@ use rsipstack::dialog::invitation::InviteOption;
 use rsipstack::sip as rsip;
 use rsipstack::sip::prelude::HeadersExt;
 use rsipstack::transaction::TransactionReceiver;
-use rsipstack::transport::{udp::UdpConnection, TransportLayer};
+use rsipstack::transport::{udp::UdpConnection, SipAddr, TlsConfig, TransportLayer};
 use rsipstack::EndpointBuilder;
 use rustrtc::config::{AudioCapability, Keying, MediaCapabilities};
 use rustrtc::media::{sample_track, AudioFrame, MediaKind, MediaSample, MediaStreamTrack};
@@ -94,6 +94,11 @@ pub struct Call {
     inbound: UnboundedReceiver<Vec<f32>>, // 16 kHz, decoded from whatever the wire carries
     /// The codec the phone agreed to.
     pub wire: Wire,
+    /// How SIP signalling traveled, and whether we fell back to plain UDP because secure SIP was blocked.
+    pub via: SipVia,
+    pub udp_fallback: bool,
+    /// The local address this call used, to tell one network from another.
+    pub local_ip: String,
     speech: Arc<Speech>,
     /// True when the last `say` was cut off by the user talking over it.
     pub interrupted: bool,
@@ -106,9 +111,73 @@ pub struct Call {
     _timers: crate::perf::FastTimers, // 1 ms timers for the 20 ms audio pacing, released on drop
 }
 
+/// How SIP signalling travels. Audio is always UDP; only ring/answer/hang-up uses this.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum SipVia {
+    Tls,
+    Tcp,
+    Udp,
+}
+
+/// The system's trusted CA certificates as PEM, minus any rustls would reject (one bad entry
+/// would fail the whole TLS handshake setup).
+fn system_roots() -> Vec<u8> {
+    use base64::Engine;
+    let mut pem = String::new();
+    for der in rustls_native_certs::load_native_certs().certs {
+        if rustls::RootCertStore::empty().add(der.clone()).is_err() {
+            continue;
+        }
+        pem.push_str("-----BEGIN CERTIFICATE-----\n");
+        for line in base64::engine::general_purpose::STANDARD.encode(der.as_ref()).as_bytes().chunks(64) {
+            pem.push_str(std::str::from_utf8(line).unwrap_or_default());
+            pem.push('\n');
+        }
+        pem.push_str("-----END CERTIFICATE-----\n");
+    }
+    pem.into_bytes()
+}
+
+/// True when the SIP server's TLS port answers at all (some networks block it).
+async fn tls_port_open(domain: &str) -> bool {
+    matches!(tokio::time::timeout(Duration::from_secs(4), tokio::net::TcpStream::connect((domain, 5061))).await, Ok(Ok(_)))
+}
+
 impl Call {
-    /// Dials and returns once the phone answers.
+    /// Dials and returns once the phone answers. SIP goes over TLS when the network allows it
+    /// (a public Wi-Fi can swallow the UDP answer and leave the call silent), else over UDP.
+    /// `YAPFC_SIP_TRANSPORT` = tls | tcp | udp forces one.
     pub async fn dial(cfg: &SipConfig, speech: Arc<Speech>) -> Result<Call> {
+        let order = match std::env::var("YAPFC_SIP_TRANSPORT").as_deref() {
+            Ok("udp") => vec![SipVia::Udp],
+            Ok("tcp") => vec![SipVia::Tcp],
+            Ok("tls") => vec![SipVia::Tls],
+            _ if tls_port_open(&cfg.domain).await => vec![SipVia::Tls, SipVia::Udp],
+            _ => {
+                info!("sip: {}:5061 is not reachable, using UDP", cfg.domain);
+                vec![SipVia::Udp]
+            }
+        };
+        let wanted_tls = order.first() == Some(&SipVia::Tls) || (order == [SipVia::Udp] && std::env::var("YAPFC_SIP_TRANSPORT").is_err());
+        let mut tries = order.into_iter().peekable();
+        loop {
+            let via = tries.next().unwrap_or(SipVia::Udp);
+            match Self::dial_over(cfg, speech.clone(), via).await {
+                Ok(mut call) => {
+                    call.udp_fallback = via == SipVia::Udp && wanted_tls;
+                    return Ok(call);
+                }
+                // a ringing phone that nobody picked up, or a refusal, must not ring a second time
+                Err(e) if tries.peek().is_some() && !e.to_string().contains("no answer") && !e.to_string().contains("rejected") => {
+                    warn!("sip over {via:?} failed ({e}), trying {:?}", tries.peek().unwrap());
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    async fn dial_over(cfg: &SipConfig, speech: Arc<Speech>, via: SipVia) -> Result<Call> {
+        info!("sip transport: {via:?}");
         // the interface the OS routes to the internet (skips VMware/Hyper-V adapters)
         let local_ip = {
             let s = std::net::UdpSocket::bind("0.0.0.0:0")?;
@@ -120,6 +189,10 @@ impl Call {
         let conn =
             UdpConnection::create_connection(format!("{local_ip}:0").parse()?, None, Some(token.child_token())).await?;
         tl.add_transport(conn.into());
+        if via == SipVia::Tls {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            tl.set_tls_config(TlsConfig { ca_certs: Some(system_roots()), ..Default::default() });
+        }
         let endpoint = EndpointBuilder::new().with_cancel_token(token.clone()).with_transport_layer(tl).build();
         let incoming = endpoint.incoming_transactions()?;
         let dl = Arc::new(DialogLayer::new(endpoint.inner.clone()));
@@ -129,11 +202,14 @@ impl Call {
         tokio::spawn(serve_incoming(dl.clone(), incoming));
 
         let ended = Arc::new(AtomicBool::new(false));
-        let ended2 = ended.clone();
+        let ringing = Arc::new(AtomicBool::new(false));
+        let (ended2, ringing2) = (ended.clone(), ringing.clone());
         tokio::spawn(async move {
             while let Some(s) = state_rx.recv().await {
-                if matches!(s, DialogState::Terminated(..)) {
-                    ended2.store(true, SeqCst);
+                match s {
+                    DialogState::Early(..) => ringing2.store(true, SeqCst),
+                    DialogState::Terminated(..) => ended2.store(true, SeqCst),
+                    _ => {}
                 }
             }
         });
@@ -174,7 +250,14 @@ impl Call {
             params: vec![],
             headers: vec![],
         };
+        // TLS and TCP connect to the server on demand; UDP uses the listener above
+        let destination = match via {
+            SipVia::Udp => None,
+            SipVia::Tls => Some(SipAddr { r#type: Some(rsip::Transport::Tls), addr: rsip::HostWithPort::try_from(format!("{}:5061", cfg.domain).as_str())? }),
+            SipVia::Tcp => Some(SipAddr { r#type: Some(rsip::Transport::Tcp), addr: rsip::HostWithPort::try_from(format!("{}:5060", cfg.domain).as_str())? }),
+        };
         let opt = InviteOption {
+            destination,
             callee: callee.try_into()?,
             caller: own.try_into()?,
             caller_display_name: Some(cfg.display_name.clone()),
@@ -188,12 +271,30 @@ impl Call {
             offer: Some(offer_sdp.into_bytes()),
             ..Default::default()
         };
-        let (dialog, resp) = tokio::time::timeout(Duration::from_secs(60), dl.do_invite(opt, state_tx))
-            .await
-            .map_err(|_| {
+        // the dialog ended while the call was still being set up: the phone picked up and the server hung
+        // up again because our side never saw the answer (a network that drops the reply)
+        let ended3 = ended.clone();
+        let dropped = async move {
+            while !ended3.load(SeqCst) {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await; // a plain refusal arrives as a response first
+        };
+        let invited = tokio::select! {
+            r = tokio::time::timeout(Duration::from_secs(60), dl.do_invite(opt, state_tx)) => r.ok(),
+            _ = dropped => {
                 token.cancel();
+                return Err(anyhow!("network: the phone connected but the call never reached this computer, so this network is dropping call setup (public or guest Wi-Fi often does)"));
+            }
+        };
+        let (dialog, resp) = invited.ok_or_else(|| {
+            token.cancel();
+            if ringing.load(SeqCst) {
+                anyhow!("no answer (the phone rang. If the user says they picked up and heard nothing, this network is dropping call setup)")
+            } else {
                 anyhow!("no answer")
-            })??;
+            }
+        })??;
         let resp = resp.ok_or_else(|| {
             token.cancel();
             anyhow!("no response")
@@ -284,7 +385,7 @@ impl Call {
             }
         });
 
-        let call = Call { pc, dialog, token, out, muted, ended, inbound, wire, speech, interrupted: false, spoke_in_gap: false, unfinished: false, carry: Vec::new(), _timers: crate::perf::fast_timers() };
+        let call = Call { pc, dialog, token, out, muted, ended, inbound, wire, via, udp_fallback: false, local_ip: local_ip.to_string(), speech, interrupted: false, spoke_in_gap: false, unfinished: false, carry: Vec::new(), _timers: crate::perf::fast_timers() };
         tokio::time::sleep(Duration::from_millis(400)).await; // let the audio path settle
         Ok(call)
     }
@@ -601,11 +702,24 @@ impl Call {
         Ok(if text.is_empty() { None } else { Some(text) })
     }
 
-    pub async fn hangup(self) {
+    /// Hangs up; returns the worst packet-loss percentage seen in either direction, if known.
+    pub async fn hangup(self) -> Option<f32> {
         // what the phone reported about our audio (loss, jitter), to tell our side from the network's
+        let mut loss = None::<f32>;
         if let Ok(r) = self.pc.get_stats().await {
+            let num = |e: &rustrtc::stats::StatsEntry, k: &str| e.values.get(k).and_then(|v| v.as_u64()).unwrap_or(0) as f32;
+            let (mut sent, mut phone_lost, mut got, mut we_lost) = (0f32, 0f32, 0f32, 0f32);
             for e in r.entries.iter().filter(|e| format!("{:?}", e.kind).contains("Rtp")) {
                 info!("rtp stats {e}");
+                match format!("{:?}", e.kind).as_str() {
+                    "OutboundRtp" => sent = num(e, "packetsSent"),
+                    "RemoteInboundRtp" => phone_lost = num(e, "packetsLost"),
+                    "InboundRtp" => (got, we_lost) = (num(e, "packetsReceived"), num(e, "packetsLost")),
+                    _ => {}
+                }
+            }
+            if sent > 200.0 && got > 200.0 {
+                loss = Some((phone_lost / sent).max(we_lost / (got + we_lost)) * 100.0);
             }
         }
         // let the phone's jitter buffer play out the last word before the BYE cuts it
@@ -618,6 +732,7 @@ impl Call {
         tokio::time::sleep(Duration::from_millis(300)).await;
         self.pc.close();
         self.token.cancel();
+        loss
     }
 }
 
@@ -688,7 +803,12 @@ fn split_sentences(text: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ends_sentence, hedged, split_sentences, unfinished};
+    use super::{ends_sentence, hedged, split_sentences, system_roots, unfinished};
+    #[test]
+    fn system_roots_are_valid_pem() {
+        let pem = String::from_utf8(system_roots()).unwrap();
+        assert!(pem.contains("BEGIN CERTIFICATE") && pem.contains("END CERTIFICATE"));
+    }
     #[test]
     fn hedges_are_not_trusted_endings() {
         assert!(hedged("It is working, you know.") && hedged("I like it or something.") && hedged("Kind of."));

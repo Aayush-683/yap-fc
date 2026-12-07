@@ -7021,7 +7021,7 @@ dependencies = [
 
 [[package]]
 name = "yap-fc"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "keyring",
@@ -7047,9 +7047,12 @@ dependencies = [
  "anyhow",
  "audio-codec",
  "axum",
+ "base64 0.22.1",
  "bytes",
  "rand 0.9.5",
  "rsipstack",
+ "rustls",
+ "rustls-native-certs",
  "rustrtc",
  "serde",
  "serde_json",

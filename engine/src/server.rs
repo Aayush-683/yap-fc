@@ -30,6 +30,7 @@ pub struct App {
     pub installer: std::sync::RwLock<Option<Arc<dyn Fn() + Send + Sync>>>, // starts that install
     fillers: [std::sync::OnceLock<Vec<Line>>; 3], // rendered in the background at start-up, instant tier first
     acked: AtomicBool,                             // the last turn got an instant ack
+    last_loss: std::sync::Mutex<Option<(String, f32)>>, // (local address, % packets lost) of the last call
 }
 
 impl App {
@@ -39,7 +40,7 @@ impl App {
     }
 
     pub fn new(cfg: SipConfig, speech: Arc<Speech>, token: String) -> Arc<Self> {
-        let app = Arc::new(Self { cfg: std::sync::RwLock::new(cfg), speech, token, call: Mutex::new(None), gen: AtomicU64::new(0), paused: AtomicBool::new(false), wire: Default::default(), update: Default::default(), installer: Default::default(), fillers: Default::default(), acked: AtomicBool::new(false) });
+        let app = Arc::new(Self { cfg: std::sync::RwLock::new(cfg), speech, token, call: Mutex::new(None), gen: AtomicU64::new(0), paused: AtomicBool::new(false), wire: Default::default(), update: Default::default(), installer: Default::default(), fillers: Default::default(), acked: AtomicBool::new(false), last_loss: Default::default() });
         let a = app.clone();
         std::thread::spawn(move || {
             render_fillers(&a);
@@ -206,6 +207,26 @@ fn instant_ack(app: &App, call: &Call, out: &str) -> String {
     format!("\n[you already said \"{text}\" aloud while the user finished: do not open with okay, got it, right or one sec]")
 }
 
+/// Told to the user once per session (the MCP wrapper keeps the count): what to expect on this network.
+fn net_note(app: &App, call: &Call) -> String {
+    let said = "In your next chat reply (text only, never on the call) tell the user this once, in one short line.";
+    if call.udp_fallback {
+        return format!("\n[NETWORK NOTE] This network blocks secure call setup, so this call runs on plain UDP, which public or guest Wi-Fi often drops: the audio may cut out or the call may fail. {said}");
+    }
+    match app.last_loss.lock().unwrap().as_ref() {
+        Some((ip, loss)) if *ip == call.local_ip && *loss > 5.0 => {
+            format!("\n[NETWORK NOTE] The last call on this network lost {loss:.0}% of its audio packets, so this one may sound laggy or cut out. {said}")
+        }
+        _ => String::new(),
+    }
+}
+
+fn record_loss(app: &App, ip: String, loss: Option<f32>) {
+    if let Some(l) = loss {
+        *app.last_loss.lock().unwrap() = Some((ip, l));
+    }
+}
+
 /// While the agent thinks the line is never silent: "hang on" after 2.5 s (a quick answer takes
 /// 1.2-2.3 s, and a filler plays from memory so it cannot block it), "still here" 5 s later. Skipped when another request
 /// arrives first (the real answer). `YAPFC_FILLER=0` turns it off.
@@ -244,15 +265,23 @@ async fn run_start(app: &Arc<App>, text: &str) -> String {
     let cfg = app.cfg.read().unwrap().clone();
     let mut call = match Call::dial(&cfg, app.speech.clone()).await {
         Ok(c) => c,
-        Err(e) => return format!("[NO ANSWER] {e}. Do not retry immediately."),
+        Err(e) => {
+            let m = e.to_string();
+            return match m.strip_prefix("network: ") {
+                Some(why) => format!("[NETWORK PROBLEM] The call could not be made: {why}. Do not retry on this network. In your next chat reply (text only) tell the user their current network is blocking calls and to switch network (or use a phone hotspot) and then ask you to call again."),
+                None => format!("[NO ANSWER] {m}. Do not retry immediately."),
+            };
+        }
     };
     *app.wire.write().unwrap() = Some(call.wire);
     let mut out = turn(&mut call, text, false).await;
     if call.is_ended() {
-        call.hangup().await;
+        let ip = call.local_ip.clone();
+        record_loss(app, ip, call.hangup().await);
     } else {
         let note = instant_ack(app, &call, &out);
         out.push_str(&note);
+        out.push_str(&net_note(app, &call));
         *slot = Some(call);
         arm_filler(app.clone());
     }
@@ -299,7 +328,9 @@ async fn converse(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>)
     let Some(call) = slot.as_mut() else { return Ok("[NO ACTIVE CALL] call call_start first".into()) };
     let mut out = turn(call, &r.text, true).await;
     if call.is_ended() {
-        slot.take().unwrap().hangup().await;
+        let ended = slot.take().unwrap();
+        let ip = ended.local_ip.clone();
+        record_loss(&app, ip, ended.hangup().await);
     } else {
         let note = instant_ack(&app, call, &out);
         out.push_str(&note);
@@ -331,7 +362,8 @@ async fn run_end(app: &App, text: &str) -> String {
     if !text.is_empty() && !call.is_ended() {
         let _ = call.say(text).await;
     }
-    call.hangup().await;
+    let ip = call.local_ip.clone();
+    record_loss(app, ip, call.hangup().await);
     "call ended".into()
 }
 
