@@ -76,6 +76,9 @@ The first launch downloads about 500 MB of speech models, then loads the voice (
 | Windows               | `yap-fc_x64-setup.exe` or `.msi` |
 | macOS (Apple Silicon) | `.dmg`                             |
 | Linux                 | `.AppImage` or `.deb`            |
+
+**macOS says "damaged"?** The app isn't notarized yet. After dragging it to Applications, run `xattr -cr /Applications/yap-fc.app` in Terminal, then open it (or right-click > Open).
+
 Also listed on [Glama](https://glama.ai/mcp/servers/Aayush-683/yap-fc) (browse the tools, quality score, try it in MCP Inspector) and the [official MCP registry](https://registry.modelcontextprotocol.io/v0/servers?search=yap-fc).
 
 ## How it works
