@@ -114,11 +114,18 @@ fn load_settings() -> Settings {
     std::fs::read_to_string(settings_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
+static PASSWORD: Mutex<Option<String>> = Mutex::new(None);
+
+// read the keychain once per launch: macOS asks for approval on every read
 fn password() -> Option<String> {
-    keyring::Entry::new("yap-fc", "sip-password")
-        .and_then(|e| e.get_password())
-        .map_err(|e| tracing::warn!("keyring: {e}"))
-        .ok()
+    let mut cached = PASSWORD.lock().unwrap();
+    if cached.is_none() {
+        *cached = keyring::Entry::new("yap-fc", "sip-password")
+            .and_then(|e| e.get_password())
+            .map_err(|e| tracing::warn!("keyring: {e}"))
+            .ok();
+    }
+    cached.clone()
 }
 
 fn sip_cfg(s: &Settings) -> Option<SipConfig> {
@@ -354,6 +361,7 @@ fn save_settings(handle: AppHandle, sh: State<Shared>, settings: Settings, passw
         keyring::Entry::new("yap-fc", "sip-password")
             .and_then(|e| e.set_password(&p))
             .map_err(|e| format!("could not store the password: {e}"))?;
+        *PASSWORD.lock().unwrap() = Some(p);
     }
     std::fs::create_dir_all(data_dir()).map_err(|e| e.to_string())?;
     std::fs::write(settings_file(), serde_json::to_string_pretty(&settings).unwrap()).map_err(|e| e.to_string())?;
