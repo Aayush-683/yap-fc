@@ -1,4 +1,4 @@
-﻿[package]
+[package]
 name = "yap-fc"
 version = "0.2.5"
 description = "Yet Another Phone-bridge For Claude"
