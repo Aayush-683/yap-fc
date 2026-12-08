@@ -62,14 +62,24 @@ Most ways of getting an agent to call you put a cloud voice AI, a relay server a
 
 ## Install
 
-1. Download the installer for your system from [**Releases**](https://github.com/Aayush-683/yap-fc/releases/latest).
-2. Make a free account at [Linphone](https://subscribe.linphone.org/) and install the Linphone app on your phone.
-3. Open yap-fc and sign in. It checks the account without ringing you. Press **Try calling me** to hear it.
-4. Press **Connect to Claude Code** (needs the `claude` CLI), then start a new Claude Code session.
+**1. Install yap-fc.** Download the installer for your system from [**Releases**](https://github.com/Aayush-683/yap-fc/releases/latest) (see the table below) and run it.
+
+**2. Make your free phone account.** yap-fc rings your phone over a free SIP account, and you only need one.
+- Create it at [subscribe.linphone.org](https://subscribe.linphone.org/). Pick a username and a password, and keep both.
+- Install the **Linphone** app on your phone and sign in with that same account. This is what rings when Claude calls.
+- Allow Linphone notifications, and exempt it from battery saving, or a locked phone may not ring.
+
+**3. Sign in to yap-fc.** Open it and enter the same **SIP username** and **SIP password**. Leave the SIP domain at its default (`sip.linphone.org`) and "Number or address to call" empty, so it rings your own account. It checks the details without ringing you.
+
+**4. Test it.** Press **Try calling me**. Your phone should ring; answer and you'll hear the voice. The first launch downloads about 500 MB of speech models, so give it a minute before the first call.
+
+**5. Connect Claude Code.** Press **Connect to Claude Code** (needs the `claude` CLI), then start a **new** Claude Code session. Claude will now call you when a long task finishes or it needs a decision.
+
+**Nothing rings?** Check that Linphone is signed in with the same account, that its notifications are allowed, and that yap-fc's status says "Ready. Claude can call you." On macOS, if the app says "damaged", see the note under the table.
 
 **HD voice (optional):** for clearer 16 kHz sound, turn on G.722 in your SIP app (Linphone: Settings > Calls > Audio codecs). yap-fc offers it first and falls back to normal phone quality if it isn't on. Switch it off in yap-fc's Settings.
 
-The first launch downloads about 500 MB of speech models, then loads the voice (about a minute). After that it lives in your tray and starts on login.
+After the first launch yap-fc lives in your tray and starts on login.
 
 | Platform              | File                                 |
 | --------------------- | ------------------------------------ |
