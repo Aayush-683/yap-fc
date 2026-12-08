@@ -17,7 +17,7 @@ A real two-way voice call when it needs a decision, or when a long task is done 
 
 <br>
 
-[Watch Intro Video](https://github.com/user-attachments/assets/e368087e-04d3-4929-8b89-9c0f31f7141f)
+[Watch Intro Video](https://github.com/user-attachments/assets/5a71b695-90c1-4a53-ba9b-99daf8d161fd)
 
 <br>
 
