@@ -43,7 +43,7 @@ yap-fc is a small tray app plus an MCP server. Claude rings your phone over a **
 
 - **It waits for you to finish.** Patience grows the longer you've been talking, so a pause to think doesn't cut you off.
 - **Talk over it and it stops.** Barge-in works like a person being interrupted.
-- **Nothing you say is lost.** Words spoken while Claude is still thinking are kept and handed to it on the next turn.
+- **Claude hears you while it works.** Say "call me back when it's done" during a long job and Claude gets it right away, through a small background watcher it starts after the call connects. Nothing you say is lost either way.
 - **No dead air.** While Claude digs into something, a short "one sec" keeps the line alive.
 - **HD voice.** Calls run at 16 kHz over G.722 when your SIP app supports it, so the voice sounds like a call from this decade.
 - **12 voices**, with a live preview, plus your own pronunciation list for tricky words (`kubectl = cube control`).
@@ -75,6 +75,8 @@ Most ways of getting an agent to call you put a cloud voice AI, a relay server a
 
 **5. Connect Claude Code.** Press **Connect to Claude Code** (needs the `claude` CLI), then start a **new** Claude Code session. Claude will now call you when a long task finishes or it needs a decision.
 
+**Want Claude to call more often?** Add this to `~/.claude/CLAUDE.md`: "If the yap-fc tools are available, phone me when a task finishes or when you need a decision, and start the watch monitor the call result tells you about."
+
 **Nothing rings?** Check that Linphone is signed in with the same account, that its notifications are allowed, and that yap-fc's status says "Ready. Claude can call you." On macOS, if the app says "damaged", see the note under the table.
 
 **HD voice (optional):** for clearer 16 kHz sound, turn on G.722 in your SIP app (Linphone: Settings > Calls > Audio codecs). yap-fc offers it first and falls back to normal phone quality if it isn't on. Switch it off in yap-fc's Settings.
@@ -99,6 +101,7 @@ Claude Code ──MCP──▶ yap-fc-mcp ──127.0.0.1──▶ yap-fc tray a
 ```
 
 - **`yap-fc-mcp`** gives Claude five tools: `call_start`, `converse`, `say`, `update`, `call_end`, and instructions for when to use them (a finished long task, a blocker, a decision. Never for quick answers).
+- **`yap-fc-mcp watch`** is a tiny helper Claude runs in the background during a call (as a Claude Code Monitor). It prints one line each time you say something while Claude is busy, so Claude reacts at once, and it exits when the call ends. While you're silent it prints nothing, so it costs no tokens.
 - **The tray app** holds the SIP registration and the speech models, and only listens on `127.0.0.1` behind a per-install token.
 - **Speech:** [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) running Whisper (base.en) for listening, Kokoro for the voice, and Silero for voice-activity detection.
 
@@ -128,6 +131,8 @@ Environment knobs: `YAPFC_MODELS` (models folder), `YAPFC_FILLER=0` (turn off th
 - [X] HD voice: G.722 at 16 kHz with automatic fallback to normal quality
 - [X] Pause and resume calls from the window or tray
 - [X] In-app updates and a listing in the official MCP registry
+- [X] Claude hears you while it works (background watcher), and call-back requests are honoured
+- [X] macOS build is ad-hoc signed, and Connect finds `claude` on macOS and Linux
 
 **Next**
 
@@ -136,7 +141,7 @@ Environment knobs: `YAPFC_MODELS` (models folder), `YAPFC_FILLER=0` (turn off th
   >
 - [ ] macOS and Linux live testing (in progress)
 - [ ] Intel macOS build
-- [ ] ~~Code-signed installers~~
+- [ ] Apple notarization, so macOS opens it without the "damaged" workaround (needs a paid developer account)
 
 ## License
 

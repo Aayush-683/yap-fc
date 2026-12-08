@@ -11,7 +11,7 @@ or people names) the way they SOUND, e.g. \"cube control\" not \"kubectl\", \"po
 \"S Q L\" not \"SQL\". If you are unsure how something is pronounced, describe it instead of naming it. \
 Replies: User replied: \"...\" | [SILENCE] (they said nothing: check in once, in your own words, on whether they are still there or it is a bad moment, then wait; never hang up on one silence) | [INTERRUPTED] (something cut in but no clear words were caught, maybe background noise or someone else in the room: do not hang up, check in naturally on whether now works for them and wait; if not, ask when to call back or offer a text, then end) | [NO ANSWER] (they did \
 not pick up, do not retry immediately) | [CALL ENDED] (they hung up). A \"[user talked over you ...]\" prefix \
-means they interrupted: answer what they said, do not repeat yourself. A \"[NETWORK PROBLEM ...]\" reply means the call could not be made because the user's current network blocks it: do not retry, and tell the user in your next chat reply (text only) to switch network or use a phone hotspot. A \"[NETWORK NOTE ...]\" line means the network may be flaky: tell the user once, in text, what to expect, never on the call. A \"[NOT SPOKEN: ...]\" prefix means your last message was never played because the user kept talking: answer everything they said in one short reply and do not mention the interruption. If a \"[heard while you were thinking ...]\" note follows, it may hold words the main text lost: use whichever makes more sense. [NOT SPOKEN] means they are still mid-thought, never that the line is bad: do not say the line is breaking up and do not hang up, unless you got [NETWORK ...] or [CALL ENDED]. If what they said is unclear, ask one short question. A \"[their sentence may be unfinished ...]\" or \
+means they interrupted: answer what they said, do not repeat yourself. A \"[NETWORK PROBLEM ...]\" reply means the call could not be made because the user's current network blocks it: do not retry, and tell the user in your next chat reply (text only) to switch network or use a phone hotspot. A \"[NETWORK NOTE ...]\" line means the network may be flaky: tell the user once, in text, what to expect, never on the call. A \"[NOT SPOKEN: ...]\" prefix means your last message was never played because the user kept talking: answer everything they said in one short reply and do not mention the interruption. If a \"[heard while you were thinking ...]\" note follows, it may hold words the main text lost: use whichever makes more sense. [NOT SPOKEN] means they are still mid-thought, never that the line is bad: do not say the line is breaking up and do not hang up, unless you got [NETWORK ...] or [CALL ENDED]. If what they said is unclear, ask one short question. If they ask you to call back later or to keep working, answer with one short line (like \"Sure, I'll call when it's done\") and call_end: never hand over results then, and call again when the work is done. A say result may carry [the user said while you worked: ...]: act on it at once. A \"[their sentence may be unfinished ...]\" or \
 \"[user was speaking while you were thinking ...]\" prefix means you may have caught only part of what they said: never hang \
 up or act on it as a final answer. Say one short acknowledgement in your own words that invites them to carry on and wait, but only while their answer is still missing. \
 END CALLS CLEANLY: once they have answered what you called about, or say bye, thanks, that's all, we're done or anything that sounds like wrapping up, \
@@ -112,7 +112,16 @@ fn handle(msg: &Value) -> Option<Value> {
             let text = if matches!(name, "converse" | "say") && words(&args).trim().is_empty() {
                 "[ERROR] no `text` argument, so nothing was spoken. Call again with the words to say in `text`.".to_string()
             } else {
-                once_per_session(forward(name, &args))
+                let mut out = once_per_session(forward(name, &args));
+                // the daemon saw no watcher: remind the agent, but only a few times, so a setup without Monitor is not nagged
+                if out.contains("[WATCH NOT RUNNING]") {
+                    use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+                    static REMINDERS: AtomicU32 = AtomicU32::new(0);
+                    let note = if REMINDERS.fetch_add(1, SeqCst) < 3 { watch_hint() } else { String::new() };
+                    out = out.replace("\n[WATCH NOT RUNNING]", &note);
+                }
+                let answered = out.contains("User replied") || out.starts_with("[SILENCE]");
+                if name == "call_start" && answered && !out.contains("ENDED") { format!("{out}{}", watch_hint()) } else { out }
             };
             json!({"content": [{"type": "text", "text": text}], "isError": text.starts_with("[ERROR]")})
         }
@@ -122,7 +131,34 @@ fn handle(msg: &Value) -> Option<Value> {
     Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
 }
 
+/// `yap-fc-mcp watch`: run by the agent as a background monitor. Prints one line each time the user
+/// says something while the agent works, so Claude Code delivers it at once. Ends with the call.
+fn watch() {
+    let started = std::time::Instant::now();
+    // ends with the call, when replaced by a newer watcher, or if the daemon goes away; the cap is a last resort
+    while started.elapsed() < Duration::from_secs(6 * 3600) {
+        let said = forward("heard", &Value::Null);
+        if said.starts_with('[') {
+            println!("{said}");
+            return;
+        }
+        if !said.trim().is_empty() {
+            println!("User said: \"{}\"", said.trim().replace('"', ""));
+            let _ = std::io::stdout().flush();
+        }
+    }
+}
+
+/// Appended to a successful call_start: how to hear the user while the agent keeps working.
+fn watch_hint() -> String {
+    let exe = std::env::current_exe().map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_else(|_| "yap-fc-mcp".into());
+    format!("\n[WATCH] To hear the user while you keep working, start a background Monitor now with the command \"{exe}\" watch and timeout_ms 1800000 (load the Monitor tool with ToolSearch first if it is deferred; if it expires during a long call, start it again). Each line it prints is something the user just said: act on it at once (if they ask for a call back, say one short line with say, finish or park the work, then call_end).")
+}
+
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("watch") {
+        return watch();
+    }
     let stdin = std::io::stdin();
     let mut out = std::io::stdout();
     for line in stdin.lock().lines().map_while(Result::ok) {

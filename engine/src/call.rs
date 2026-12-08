@@ -109,6 +109,9 @@ pub struct Call {
     pub unfinished: bool,
     /// 16 kHz audio of what the user said while interrupting; `listen` starts from it.
     carry: Vec<f32>,
+    /// Mic audio taken by `watch` while the agent works, until the user pauses.
+    watch_buf: Vec<f32>,
+    watch_since: u64, // voice at or before this time was already handed over
     _timers: crate::perf::FastTimers, // 1 ms timers for the 20 ms audio pacing, released on drop
 }
 
@@ -390,7 +393,7 @@ impl Call {
             }
         });
 
-        let call = Call { pc, dialog, token, out, muted, ended, voice, inbound, wire, via, udp_fallback: false, local_ip: local_ip.to_string(), speech, interrupted: false, spoke_in_gap: false, unfinished: false, carry: Vec::new(), _timers: crate::perf::fast_timers() };
+        let call = Call { pc, dialog, token, out, muted, ended, voice, inbound, wire, via, udp_fallback: false, local_ip: local_ip.to_string(), speech, interrupted: false, spoke_in_gap: false, unfinished: false, carry: Vec::new(), watch_buf: Vec::new(), watch_since: 0, _timers: crate::perf::fast_timers() };
         tokio::time::sleep(Duration::from_millis(400)).await; // let the audio path settle
         Ok(call)
     }
@@ -431,7 +434,7 @@ impl Call {
     /// Audio that arrived while nobody was listening (the agent was thinking between turns).
     /// If it holds speech it is kept for the next `listen` instead of being thrown away.
     pub fn stash_gap(&mut self) -> Result<()> {
-        let mut audio: Vec<f32> = Vec::new();
+        let mut audio: Vec<f32> = std::mem::take(&mut self.watch_buf); // not yet handed over by `watch`
         while let Ok(frame) = self.inbound.try_recv() {
             audio.extend(frame);
         }
@@ -458,6 +461,36 @@ impl Call {
             info!("kept {:.1}s of speech from while we were thinking", audio.len() as f32 / 16_000.0);
         }
         Ok(())
+    }
+
+    /// A turn just ended: whatever was heard so far belongs to it, not to the background watcher.
+    pub fn mark_handled(&mut self) {
+        self.watch_since = now_ms();
+        self.watch_buf.clear();
+    }
+
+    /// Listens in the background while the agent works: once the user has spoken and paused, returns
+    /// what they said, so it can reach the agent at once instead of at its next turn.
+    pub async fn watch(&mut self) -> Option<String> {
+        while let Ok(f) = self.inbound.try_recv() {
+            self.watch_buf.extend(f);
+        }
+        let last = self.voice.load(SeqCst);
+        // no voice yet: keep only a second of lead-in; still talking or just paused: keep it all (45 s at most)
+        let keep = if last <= self.watch_since { 16_000 } else { 16_000 * 45 };
+        let cut = self.watch_buf.len().saturating_sub(keep);
+        self.watch_buf.drain(..cut);
+        if last <= self.watch_since || now_ms().saturating_sub(last) < 1500 {
+            return None;
+        }
+        self.watch_since = now_ms();
+        let audio = std::mem::take(&mut self.watch_buf);
+        if audio.len() < 8_000 {
+            return None;
+        }
+        let sp = self.speech.clone();
+        let text = tokio::task::spawn_blocking(move || sp.stt.lock().unwrap().transcribe(&audio)).await.ok()?;
+        Some(text.trim().to_string()).filter(|t| !t.is_empty())
     }
 
     /// Forgets speech kept from the gap (it was only an echo or noise).
