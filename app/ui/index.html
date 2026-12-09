@@ -299,6 +299,10 @@
       <input type="checkbox" id="barge_in"><span class="track"></span>
     </label>
     <label class="toggle">
+      <span class="txt"><b>Only my voice</b><small>Ignores other people talking nearby, once you've enrolled your voice above.</small></span>
+      <input type="checkbox" id="only_my_voice"><span class="track"></span>
+    </label>
+    <label class="toggle">
       <span class="txt"><b>Softer voice</b><small>Rolls off the harsh highs for a warmer sound. Normal quality only.</small></span>
       <input type="checkbox" id="soft"><span class="track"></span>
     </label>
@@ -365,6 +369,10 @@
       <span class="txt"><b id="cc-title">Connect Claude Code</b><small id="cc-sub">Lets Claude phone you. Start a new session after.</small></span>
       <button class="primary small" id="connect" type="button">Connect</button>
     </div>
+    <div class="row" id="voice-card">
+      <span class="txt"><b id="vc-title">Teach Claude your voice</b><small id="vc-sub">Noisy room? Claude phones you, you talk for ten seconds, and other voices are ignored from then on.</small></span>
+      <button class="primary small" id="enroll" type="button">Enroll</button>
+    </div>
   </div>
 
   <section>
@@ -421,11 +429,11 @@
 <script>
 // opened in a plain browser (design preview): fake backend. Add ?login to see the sign-in screen.
 const invoke = window.__TAURI__ ? window.__TAURI__.core.invoke : async (c) => ({
-  get_settings: { settings: { user: "your-username", domain: "sip.linphone.org", callee: "", display_name: "Claude", voice: 18, wide: true, barge_in: true, soft: true, autostart: true, models_dir: "", pronunciations: "", call_policy: "balanced" }, has_password: !location.search.includes("login"), connected: location.search.includes("connected"), version: "0.1.0", status: "Ready. Claude can call you.", voices: [["am_puck (default, playful)", 18], ["am_adam", 11], ["am_echo", 12], ["am_eric", 13], ["am_fenrir", 14], ["am_liam", 15], ["am_michael", 16], ["am_onyx", 17], ["af_heart", 3], ["af_bella", 2], ["bm_daniel", 24], ["bm_george", 26]] },
+  get_settings: { settings: { user: "your-username", domain: "sip.linphone.org", callee: "", display_name: "Claude", voice: 18, wide: true, barge_in: true, soft: true, autostart: true, models_dir: "", pronunciations: "", call_policy: "balanced", only_my_voice: true }, enrolled: false, has_password: !location.search.includes("login"), connected: location.search.includes("connected"), version: "0.1.0", status: "Ready. Claude can call you.", voices: [["am_puck (default, playful)", 18], ["am_adam", 11], ["am_echo", 12], ["am_eric", 13], ["am_fenrir", 14], ["am_liam", 15], ["am_michael", 16], ["am_onyx", 17], ["af_heart", 3], ["af_bella", 2], ["bm_daniel", 24], ["bm_george", 26]] },
 }[c] ?? null);
 const $ = (id) => document.getElementById(id);
 const textIds = ["user", "domain", "callee", "display_name", "models_dir", "pronunciations"];
-const boolIds = ["wide", "barge_in", "soft", "autostart"];
+const boolIds = ["wide", "barge_in", "soft", "autostart", "only_my_voice"];
 let loaded = false, routed = false, hasPw = false, calling = false;
 let voices = [], playing = 0, waiting = 0;
 
@@ -508,6 +516,12 @@ async function refresh() {
   $("cc-sub").textContent = v.connected ? "" : "Lets Claude phone you. Start a new session after.";
   $("connect").textContent = v.connected ? "Reconnect" : "Connect";
   $("connect").className = v.connected ? "ghost small" : "primary small"; // the one primary only while it is the next step
+  $("voice-card").hidden = !ready;
+  $("voice-card").classList.toggle("done", v.enrolled);
+  $("vc-title").textContent = v.enrolled ? "Your voice is enrolled" : "Teach Claude your voice";
+  $("vc-sub").textContent = v.enrolled ? "" : "Noisy room? Claude phones you, you talk for ten seconds, and other voices are ignored from then on.";
+  $("enroll").textContent = v.enrolled ? "Re-enroll" : "Enroll";
+  $("enroll").className = v.enrolled ? "ghost small" : "primary small";
   $("pause-card").classList.toggle("done", !v.paused);
   $("pause-title").textContent = v.paused ? "Calls are paused" : "Calls are on";
   $("pause-sub").textContent = v.paused ? "Claude can't phone you until you resume." : "";
@@ -657,7 +671,11 @@ $("check-update").onclick = async () => {
   b.disabled = true;
   b.textContent = "Checking...";
   $("upd").textContent = "";
-  try { $("upd").textContent = (await invoke("check_update")) || "Up to date."; }
+  try {
+    const r = await invoke("check_update");
+    $("upd").textContent = r || "Up to date.";
+    if (/is available/.test(r)) setTimeout(() => { window.scrollTo({ top: 0, behavior: "smooth" }); document.scrollingElement.scrollTop = 0; }, 300); // let the update card appear first
+  }
   catch (e) { $("upd").textContent = "Couldn't check: " + e; }
   b.textContent = "Check for updates";
   b.disabled = false;
@@ -678,6 +696,16 @@ $("save").onclick = async () => {
   $("save").disabled = true;
   try { await persist(); say("Saved.", "ok"); } catch (e) { say("Could not save: " + e, "bad"); }
   $("save").disabled = false;
+};
+$("enroll").onclick = async () => {
+  const b = $("enroll");
+  b.disabled = true;
+  b.textContent = "Calling...";
+  say("Calling your phone. Answer, then keep talking for ten seconds.", "wait");
+  try { say(await invoke("enroll_voice"), "ok"); }
+  catch (e) { say(String(e), "bad"); }
+  b.disabled = false;
+  refresh();
 };
 $("test").onclick = async () => {
   calling = true;

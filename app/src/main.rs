@@ -48,6 +48,7 @@ struct Settings {
     models_dir: String,
     pronunciations: String,
     call_policy: String, // balanced | all | questions | long | updates
+    only_my_voice: bool, // ignore other people's voices once the user has enrolled theirs
 }
 
 impl Default for Settings {
@@ -65,6 +66,7 @@ impl Default for Settings {
             models_dir: String::new(),
             pronunciations: String::new(),
             call_policy: "balanced".into(),
+            only_my_voice: true,
         }
     }
 }
@@ -112,6 +114,14 @@ fn models_dir(s: &Settings) -> PathBuf {
     std::env::var("YAPFC_MODELS").map(PathBuf::from).unwrap_or_else(|_| data_dir().join("models"))
 }
 
+fn voiceprint_file() -> PathBuf {
+    data_dir().join("voiceprint.json")
+}
+
+fn load_voiceprint() -> Option<Vec<f32>> {
+    std::fs::read_to_string(voiceprint_file()).ok().and_then(|t| serde_json::from_str(&t).ok())
+}
+
 fn load_settings() -> Settings {
     std::fs::read_to_string(settings_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
@@ -152,6 +162,7 @@ fn apply(sh: &Shared, s: &Settings) {
     yapfc_engine::speech::set_pronunciations(&s.pronunciations);
     if let Some(app) = sh.app.lock().unwrap().as_ref() {
         app.speech.tts.lock().unwrap().sid = s.voice;
+        app.speech.stt.lock().unwrap().set_primary(if s.only_my_voice { load_voiceprint() } else { None });
         *app.policy.write().unwrap() = s.call_policy.clone();
         if let Some(c) = sip_cfg(s) {
             *app.cfg.write().unwrap() = c;
@@ -264,6 +275,12 @@ fn start_engine(handle: AppHandle) {
         }));
         apply(&sh, &s);
         set_status(&sh, "Ready. Claude can call you.");
+        // once: a hidden tray app has no other way to ask the user for their voice
+        let asked = data_dir().join("enroll_asked");
+        if !voiceprint_file().exists() && !asked.exists() {
+            let _ = std::fs::write(&asked, "");
+            show_main(&handle);
+        }
         if let Err(e) = serve(app, "7788").await {
             fail(&format!("API stopped: {e}"));
         }
@@ -279,6 +296,7 @@ struct View {
     connected: bool,
     version: String,
     update: Option<String>,
+    enrolled: bool,
     voices: Vec<(&'static str, i32)>,
 }
 
@@ -354,6 +372,7 @@ fn get_settings(handle: AppHandle, sh: State<Shared>) -> View {
         connected: claude_connected(),
         version: handle.package_info().version.to_string(),
         update: sh.update.lock().unwrap().clone(),
+        enrolled: voiceprint_file().exists(),
         voices: VOICES.to_vec(),
     }
 }
@@ -388,6 +407,25 @@ async fn test_call(sh: State<'_, Shared>) -> Result<String, String> {
     } else {
         heard
     })
+}
+
+/// Rings the user, learns their voice from ~10 s of speech and saves it; other voices are then ignored.
+#[tauri::command]
+async fn enroll_voice(sh: State<'_, Shared>) -> Result<String, String> {
+    let app = sh.app.lock().unwrap().clone().ok_or("The voice is not loaded yet.")?;
+    let print = app.enroll().await?;
+    std::fs::write(voiceprint_file(), serde_json::to_string(&print).unwrap()).map_err(|e| e.to_string())?;
+    let s = sh.settings.lock().unwrap().clone();
+    apply(&sh, &s);
+    Ok("Got your voice. Other voices will be ignored on calls.".into())
+}
+
+/// Forgets the saved voice, so everyone is heard again.
+#[tauri::command]
+fn forget_voice(sh: State<Shared>) {
+    let _ = std::fs::remove_file(voiceprint_file());
+    let s = sh.settings.lock().unwrap().clone();
+    apply(&sh, &s);
 }
 
 /// Sign-in check: REGISTER only, nothing rings. Empty password = the stored one.
@@ -508,7 +546,7 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
         .manage(Shared { settings: Mutex::new(load_settings()), app: Mutex::new(None), status: Mutex::new(String::new()), busy: Default::default(), paused: Default::default(), updating: Default::default(), update: Default::default(), tray: Default::default() })
-        .invoke_handler(tauri::generate_handler![get_settings, save_settings, test_call, toggle_calls, pick_folder, connect_claude, check_update, install_update, preview_voice, verify_account])
+        .invoke_handler(tauri::generate_handler![get_settings, save_settings, test_call, toggle_calls, pick_folder, connect_claude, check_update, install_update, preview_voice, verify_account, enroll_voice, forget_voice])
         .setup(move |app| {
             // first launch: show the window (there is nothing to run yet) and turn start-on-login on
             let show = !hidden || first_run;

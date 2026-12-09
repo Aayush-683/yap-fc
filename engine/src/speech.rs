@@ -3,7 +3,7 @@ use anyhow::{anyhow, Result};
 use sherpa_onnx::{
     GenerationConfig, OfflineRecognizer, OfflineRecognizerConfig, OfflineTts, OfflineTtsConfig,
     OfflineTtsKokoroModelConfig, OfflineTtsModelConfig, OfflineTtsVitsModelConfig,
-    OfflineWhisperModelConfig,
+    OfflineWhisperModelConfig, SpeakerEmbeddingExtractor, SpeakerEmbeddingExtractorConfig,
     SileroVadModelConfig, VadModelConfig, VoiceActivityDetector,
 };
 use std::path::{Path, PathBuf};
@@ -23,6 +23,15 @@ impl Models {
 
 pub struct Stt {
     rec: OfflineRecognizer,
+    spk: Option<SpeakerEmbeddingExtractor>,
+    primary: Option<Vec<f32>>,
+}
+
+/// Cosine similarity of two voice embeddings.
+fn cosine(a: &[f32], b: &[f32]) -> f32 {
+    let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+    let n = |v: &[f32]| v.iter().map(|x| x * x).sum::<f32>().sqrt();
+    dot / (n(a) * n(b)).max(1e-9)
 }
 
 impl Stt {
@@ -45,11 +54,40 @@ impl Stt {
         c.model_config.provider = Some("cpu".into());
         c.model_config.num_threads = std::env::var("YAPFC_STT_THREADS").ok().and_then(|t| t.parse().ok()).unwrap_or(8);
         let rec = OfflineRecognizer::create(&c).ok_or_else(|| anyhow!("whisper load failed"))?;
-        Ok(Self { rec })
+        let spk = SpeakerEmbeddingExtractor::create(&SpeakerEmbeddingExtractorConfig { model: Some(m.p("wespeaker_en_voxceleb_resnet34.onnx")), ..Default::default() });
+        Ok(Self { rec, spk, primary: None })
     }
 
-    /// `samples` are mono f32 at 16 kHz.
+    /// Voice print of `samples` (16 kHz mono); None if the speaker model is missing or the clip is too short.
+    pub fn embed(&self, samples: &[f32]) -> Option<Vec<f32>> {
+        let x = self.spk.as_ref()?;
+        let s = x.create_stream()?;
+        s.accept_waveform(16000, samples);
+        s.input_finished();
+        if !x.is_ready(&s) {
+            return None;
+        }
+        x.compute(&s)
+    }
+
+    /// The enrolled voice; `None` turns speaker filtering off.
+    pub fn set_primary(&mut self, p: Option<Vec<f32>>) {
+        self.primary = p.filter(|_| self.spk.is_some());
+    }
+
+    /// `samples` are mono f32 at 16 kHz. Speech that is not the enrolled voice comes back as "".
     pub fn transcribe(&self, samples: &[f32]) -> String {
+        // clips under ~1.2 s give unreliable voice prints, so they pass unchecked
+        if let (Some(p), true) = (&self.primary, samples.len() >= 19_200) {
+            if let Some(e) = self.embed(samples) {
+                let sim = cosine(p, &e);
+                let min = std::env::var("YAPFC_SPK_THRESH").ok().and_then(|v| v.parse().ok()).unwrap_or(0.4);
+                tracing::info!("speaker match {sim:.2} (min {min})");
+                if sim < min {
+                    return String::new();
+                }
+            }
+        }
         // quiet talkers: lift the peak to ~0.7, at most 20x
         let peak = samples.iter().fold(0f32, |a, &v| a.max(v.abs()));
         let gain = if peak > 1e-4 && peak < 0.35 { (0.7 / peak).min(20.0) } else { 1.0 };
@@ -645,5 +683,16 @@ impl Upsampler {
             self.prev = v;
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod speaker_tests {
+    use super::cosine;
+
+    #[test]
+    fn cosine_is_one_for_same_and_zero_for_orthogonal() {
+        assert!((cosine(&[1.0, 2.0], &[2.0, 4.0]) - 1.0).abs() < 1e-6);
+        assert!(cosine(&[1.0, 0.0], &[0.0, 1.0]).abs() < 1e-6);
     }
 }

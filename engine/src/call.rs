@@ -740,6 +740,33 @@ impl Call {
         Ok(if text.is_empty() { None } else { Some(text) })
     }
 
+    /// Records up to `want` seconds of the user's speech (silence cut out), giving up after `max`. For voice enrollment.
+    pub async fn capture(&mut self, want: f32, max: Duration) -> Result<Vec<f32>> {
+        let vad = new_vad(&self.speech.models)?;
+        let (start, mut buf, mut out) = (Instant::now(), Vec::<f32>::new(), Vec::<f32>::new());
+        while !self.is_ended() && start.elapsed() < max && (out.len() as f32) < want * 16_000.0 {
+            match tokio::time::timeout(Duration::from_millis(500), self.inbound.recv()).await {
+                Ok(Some(f)) => buf.extend(f),
+                Ok(None) => break,
+                Err(_) => continue,
+            }
+            while buf.len() >= 512 {
+                let w: Vec<f32> = buf.drain(..512).collect();
+                vad.accept_waveform(&w);
+                while let Some(seg) = vad.front() {
+                    out.extend_from_slice(seg.samples());
+                    vad.pop();
+                }
+            }
+        }
+        vad.flush();
+        while let Some(seg) = vad.front() {
+            out.extend_from_slice(seg.samples());
+            vad.pop();
+        }
+        Ok(out)
+    }
+
     /// Hangs up; returns the worst packet-loss percentage seen in either direction, if known.
     pub async fn hangup(self) -> Option<f32> {
         // what the phone reported about our audio (loss, jitter), to tell our side from the network's

@@ -1,4 +1,4 @@
-//! First-run download of the speech models (about 520 MB) from Hugging Face and GitHub.
+//! First-run download of the speech models (about 550 MB) from Hugging Face and GitHub.
 //! Resumable: a half-finished file is kept as `<name>.part` and continued with a Range request.
 use anyhow::{anyhow, Result};
 use std::fs::OpenOptions;
@@ -18,6 +18,7 @@ const ITEMS: &[Item] = &[
     Item { rel: "sherpa-onnx-whisper-base.en/base.en-encoder.int8.onnx", url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base.en/resolve/main/base.en-encoder.int8.onnx", size: 29_120_534 },
     Item { rel: "sherpa-onnx-whisper-base.en/base.en-decoder.int8.onnx", url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base.en/resolve/main/base.en-decoder.int8.onnx", size: 130_669_978 },
     Item { rel: "sherpa-onnx-whisper-base.en/base.en-tokens.txt", url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base.en/resolve/main/base.en-tokens.txt", size: 835_554 },
+    Item { rel: "wespeaker_en_voxceleb_resnet34.onnx", url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_resnet34.onnx", size: 26_534_404 },
     Item { rel: "kokoro-multi-lang-v1_0/model.onnx", url: "https://huggingface.co/csukuangfj/kokoro-multi-lang-v1_0/resolve/main/model.onnx", size: 325_560_556 },
     Item { rel: "kokoro-multi-lang-v1_0/voices.bin", url: "https://huggingface.co/csukuangfj/kokoro-multi-lang-v1_0/resolve/main/voices.bin", size: 28_200_960 },
     Item { rel: "kokoro-multi-lang-v1_0/tokens.txt", url: "https://huggingface.co/csukuangfj/kokoro-multi-lang-v1_0/resolve/main/tokens.txt", size: 687 },

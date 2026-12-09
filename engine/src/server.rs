@@ -53,6 +53,33 @@ impl App {
         app
     }
 
+    /// Rings the user, records ~10 s of their speech and returns its voice print (they are then the primary speaker).
+    pub async fn enroll(self: &Arc<Self>) -> Result<Vec<f32>, String> {
+        self.gen.fetch_add(1, SeqCst);
+        let slot = self.call.lock().await;
+        if slot.is_some() {
+            return Err("A call is in progress. Try again when it ends.".into());
+        }
+        let cfg = self.cfg.read().unwrap().clone();
+        let mut call = Call::dial(&cfg, self.speech.clone()).await.map_err(|e| e.to_string())?;
+        let got = async {
+            call.say("Hi, it's Claude. I'm learning your voice so I can ignore other people nearby. Please keep talking for about ten seconds, like telling me about your day.").await.map_err(|e| e.to_string())?;
+            let audio = call.capture(10.0, Duration::from_secs(40)).await.map_err(|e| e.to_string())?;
+            if audio.len() < 16_000 * 4 {
+                return Err("I didn't hear enough speech. Try again somewhere quieter.".to_string());
+            }
+            let sp = self.speech.clone();
+            tokio::task::spawn_blocking(move || sp.stt.lock().unwrap().embed(&audio))
+                .await
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "The speaker model isn't installed yet.".to_string())
+        }
+        .await;
+        let _ = call.say(if got.is_ok() { "Got it, thanks. Bye!" } else { "Sorry, that didn't work. Bye!" }).await;
+        call.hangup().await;
+        got
+    }
+
     /// The app's "test call": speak, hear one reply, say goodbye and hang up.
     pub async fn test_call(self: &Arc<Self>, text: &str) -> String {
         let heard = run_start(self, text).await;
