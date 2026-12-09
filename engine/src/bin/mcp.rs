@@ -20,7 +20,27 @@ Keep talking only if they ask something new or the answer you need is still miss
 WHEN YOU MUST LOOK SOMETHING UP OR THINK HARD: plain replies need no filler, just answer with converse. But if you must dig (a file, git, a command, real thought), your FIRST action, before any other tool call or long thinking, is the `say` tool with a short filler such as \"let me look into that\", \"one sec, checking\" or \"hmm, good question\". `say` returns instantly and does not wait for a reply, so call it in the same turn as the lookup. Do the lookup in the BACKGROUND: a quick one (git branch, git status, one file) as a Bash command with run_in_background; real digging as a read-only background agent on the cheapest model (Haiku, e.g. the `search` agent), never the main thread. If it takes over ten seconds, `say` \"still on it\". When you have the answer, deliver it with converse in one or two sentences. Do edits, commits and anything risky after the call or only on their explicit say-so, never silently mid-call. Do notes and side work after hanging up.";
 
 /// Sent in the MCP handshake, so every session that has this server knows when to call without being asked.
-const INSTRUCTIONS: &str = "yap-fc lets you phone the user. Every call tool takes one string argument named `text`, the words to say (if the tool schemas are deferred, load them with ToolSearch before the first call; a call without `text` speaks nothing).Use it on your own initiative, nobody has to ask. A call only rings while a listener runs: if call_start answers with an [ERROR] giving a Monitor command, start that Monitor (load the Monitor tool with ToolSearch if it is deferred), then call call_start again. Call when a long task (about ten minutes or more, or anything run as a background job) has finished and the user may be away: say it is done and ask what is next, for example whether to open a pull request, or to commit and push if the branch is not production. Call when you are blocked or need a decision only the user can make. Do not call for quick answers, progress updates, or while the user is actively chatting with you. One call per finished task. The user is often in an office: keep calls to one or two short sentences in a relaxed tone, and never say project, client, repository or secret names aloud, say the task or the build instead. Once they have answered what you called about, or sound like they are wrapping up, say one short goodbye and end the call, do not keep the conversation going. After [NO ANSWER] do not retry; leave a text update and wait. Never end a call just because of silence or background noise: if you get [SILENCE] or [INTERRUPTED], check in naturally, in your own words, on whether now is a good moment for them, and wait. If not, ask when to call back or offer a text, then end. If a result contains [UPDATE AVAILABLE], tell the user in your chat reply (text only, never on the call) that yap-fc can be updated from its window; call the update tool only if they ask you to.";
+const INSTR_HEAD: &str = "yap-fc lets you phone the user. Every call tool takes one string argument named `text`, the words to say (if the tool schemas are deferred, load them with ToolSearch before the first call; a call without `text` speaks nothing).Use it on your own initiative, nobody has to ask. A call only rings while a listener runs: if call_start answers with an [ERROR] giving a Monitor command, start that Monitor (load the Monitor tool with ToolSearch if it is deferred), then call call_start again. ";
+
+const INSTR_TAIL: &str = "The user is often in an office: keep calls to one or two short sentences in a relaxed tone, and never say project, client, repository or secret names aloud, say the task or the build instead. Once they have answered what you called about, or sound like they are wrapping up, say one short goodbye and end the call, do not keep the conversation going. After [NO ANSWER] do not retry; leave a text update and wait. Never end a call just because of silence or background noise: if you get [SILENCE] or [INTERRUPTED], check in naturally, in your own words, on whether now is a good moment for them, and wait. If not, ask when to call back or offer a text, then end. If a result contains [UPDATE AVAILABLE], tell the user in your chat reply (text only, never on the call) that yap-fc can be updated from its window; call the update tool only if they ask you to.";
+
+/// The "when to call" part of the instructions, per the user's call-frequency setting.
+fn when_to_call(policy: &str) -> &'static str {
+    match policy {
+        "all" => "Call whenever the user would want to know: a finished task of any size, a question or decision, a status update (what is done, what is left), or a long-running result. Not while the user is actively chatting with you. ",
+        "questions" => "Call only when you are blocked or need a decision or answer only the user can give. Never to report progress or a finished task: leave that as text. ",
+        "long" => "Call only when a long task (about ten minutes or more, or anything run as a background job) has finished and the user may be away. Never for questions or updates: ask or report in text. ",
+        "updates" => "Call to report status: what is done and what is left, when a task finishes, or at milestones of a long job. Never for questions or decisions (ask those in text) and not for trivial things. ",
+        _ => "Call when a long task (about ten minutes or more, or anything run as a background job) has finished and the user may be away: say it is done and ask what is next, for example whether to open a pull request, or to commit and push if the branch is not production. Call when you are blocked or need a decision only the user can make. Do not call for quick answers, progress updates, or while the user is actively chatting with you. One call per finished task. ",
+    }
+}
+
+/// Read from the daemon when the session starts; the daemon being down means the default.
+fn instructions() -> String {
+    let policy = forward("policy", &Value::Null, session_id(), false);
+    let policy = if policy.starts_with('[') { "balanced" } else { policy.trim() };
+    format!("{INSTR_HEAD}Always pass `kind` to call_start (question, long_task or update): the user can turn kinds off, and a call of a kind they turned off is refused. {}{INSTR_TAIL}", when_to_call(policy))
+}
 
 fn tools() -> Value {
     let text = |d: &str| json!({"type": "object", "properties": {"text": {"type": "string", "description": d}}, "required": ["text"]});
@@ -51,6 +71,11 @@ fn tools() -> Value {
             "inputSchema": {"type": "object", "properties": {"text": {"type": "string", "description": "Closing line (optional)."}}}
         }
     ]);
+    tools[0]["inputSchema"]["properties"]["kind"] = json!({
+        "type": "string",
+        "enum": ["question", "long_task", "update"],
+        "description": "Why you are calling: question (you need an answer or decision), long_task (a long task or background job finished), update (a status update: what is done, what is left). Always set it."
+    });
     // Claude Code defers MCP schemas by default, and an agent that never loads them guesses the argument name
     for t in tools.as_array_mut().unwrap().iter_mut().filter(|t| t["name"] != "update") {
         t["_meta"] = json!({"anthropic/alwaysLoad": true});
@@ -93,7 +118,7 @@ fn forward(route: &str, args: &Value, sess: &str, first: bool) -> String {
     if first {
         req = req.set("x-yapfc-first", "1"); // a new watcher: ignore calls that ended before it started
     }
-    match req.send_json(json!({"text": words(args)}))
+    match req.send_json(json!({"text": words(args), "kind": args.get("kind").and_then(Value::as_str).unwrap_or("")}))
     {
         Ok(r) => r.into_string().unwrap_or_else(|e| format!("[ERROR] {e}")),
         Err(ureq::Error::Status(c, _)) => format!("[ERROR] daemon replied HTTP {c}"),
@@ -109,7 +134,7 @@ fn handle(msg: &Value) -> Option<Value> {
             "protocolVersion": params.get("protocolVersion").cloned().unwrap_or(json!("2025-03-26")),
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "yap-fc", "version": env!("CARGO_PKG_VERSION")},
-            "instructions": INSTRUCTIONS
+            "instructions": instructions()
         }),
         "tools/list" => json!({"tools": tools()}),
         "tools/call" => {

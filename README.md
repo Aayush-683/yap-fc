@@ -44,6 +44,7 @@ yap-fc is a small tray app plus an MCP server. Claude rings your phone over a **
 - **It waits for you to finish.** Patience grows the longer you've been talking, so a pause to think doesn't cut you off.
 - **Talk over it and it stops.** Barge-in works like a person being interrupted.
 - **Claude hears you while it works.** Say "call me back when it's done" during a long job and Claude gets it right away, through a small background watcher it must start before the call rings (the call is refused until it runs). Only one session can hold the line; others are told to text instead. If Claude goes quiet on a live call, the line gets a "still here" and after 4 minutes it hangs up with a call-back promise. Nothing you say is lost either way.
+- **You choose how often Claude calls.** Balanced (default), everything, only questions, only long tasks, or status updates only. Claude labels each call (`kind`: question, long_task or update) and a call of a kind you turned off is refused, so the setting applies to open sessions too.
 - **No dead air.** While Claude digs into something, a short "one sec" keeps the line alive.
 - **HD voice.** Calls run at 16 kHz over G.722 when your SIP app supports it, so the voice sounds like a call from this decade.
 - **12 voices**, with a live preview, plus your own pronunciation list for tricky words (`kubectl = cube control`).

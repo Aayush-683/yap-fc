@@ -29,6 +29,7 @@ pub struct App {
     cur_call: AtomicU64,             // bumped by every successful dial
     timed_out: AtomicBool,           // the daemon hung up after long dead air
     pub paused: AtomicBool,    // the tray's Pause: no new calls while set
+    pub policy: std::sync::RwLock<String>, // how often Claude may call: balanced | all | questions | long | updates
     pub wire: std::sync::RwLock<Option<crate::codec::Wire>>, // codec of the latest call
     pub update: std::sync::RwLock<Option<String>>, // version waiting to install, set by the tray app
     pub installer: std::sync::RwLock<Option<Arc<dyn Fn() + Send + Sync>>>, // starts that install
@@ -44,7 +45,7 @@ impl App {
     }
 
     pub fn new(cfg: SipConfig, speech: Arc<Speech>, token: String) -> Arc<Self> {
-        let app = Arc::new(Self { cfg: std::sync::RwLock::new(cfg), speech, token, call: Mutex::new(None), gen: AtomicU64::new(0), polls: Default::default(), owner: Default::default(), cur_call: AtomicU64::new(0), timed_out: AtomicBool::new(false), paused: AtomicBool::new(false), wire: Default::default(), update: Default::default(), installer: Default::default(), fillers: Default::default(), acked: AtomicBool::new(false), last_loss: Default::default() });
+        let app = Arc::new(Self { cfg: std::sync::RwLock::new(cfg), speech, token, call: Mutex::new(None), gen: AtomicU64::new(0), polls: Default::default(), owner: Default::default(), cur_call: AtomicU64::new(0), timed_out: AtomicBool::new(false), paused: AtomicBool::new(false), policy: std::sync::RwLock::new("balanced".into()), wire: Default::default(), update: Default::default(), installer: Default::default(), fillers: Default::default(), acked: AtomicBool::new(false), last_loss: Default::default() });
         let a = app.clone();
         std::thread::spawn(move || {
             render_fillers(&a);
@@ -75,6 +76,24 @@ fn session(h: &HeaderMap) -> String {
 struct Req {
     #[serde(default)]
     text: String,
+    #[serde(default)]
+    kind: String, // call_start only: question | long_task | update (why the agent is calling)
+}
+
+/// Does the user's call-frequency setting allow a call of this kind? An unknown or missing kind is let through:
+/// the agent's instructions already carry the policy, this only stops a call it labelled as one the user turned off.
+pub fn policy_allows(policy: &str, kind: &str) -> bool {
+    match (policy, kind) {
+        (_, "question" | "long_task" | "update") => {}
+        _ => return true,
+    }
+    match policy {
+        "all" => true,
+        "questions" => kind == "question",
+        "long" => kind == "long_task",
+        "updates" => kind != "question",
+        _ => kind != "update", // balanced: decisions and finished long tasks
+    }
 }
 
 fn authed(app: &App, h: &HeaderMap) -> Result<(), (StatusCode, String)> {
@@ -396,6 +415,10 @@ async fn call_start(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req
     if app.paused.load(SeqCst) {
         return Ok("[PAUSED] the user paused calls from the tray. Do not retry; leave a text update and wait.".into());
     }
+    let policy = app.policy.read().unwrap().clone();
+    if !policy_allows(&policy, &r.kind) {
+        return Ok(format!("[SKIPPED] the user's call setting ({policy}) does not allow a {} call. Do not ring: leave it as text in chat.", r.kind));
+    }
     let sess = session(&h);
     // one phone line: while another session is on a call, this one waits (checked first, so it never sets up a listener for nothing)
     {
@@ -577,6 +600,12 @@ async fn call_end(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>)
     Ok(format!("{out}{}", update_note(&app)))
 }
 
+/// The MCP wrapper reads this at start-up to word its instructions.
+async fn policy(State(app): State<Arc<App>>, h: HeaderMap) -> Res {
+    authed(&app, &h)?;
+    Ok(app.policy.read().unwrap().clone())
+}
+
 async fn status(State(app): State<Arc<App>>, h: HeaderMap) -> Res {
     authed(&app, &h)?;
     let slot = app.call.lock().await;
@@ -589,6 +618,7 @@ pub async fn serve(app: Arc<App>, port: &str) -> Result<()> {
         .route("/converse", post(converse))
         .route("/say", post(say_only))
         .route("/heard", post(heard))
+        .route("/policy", post(policy))
         .route("/call_end", post(call_end))
         .route("/update", post(update))
         .route("/status", get(status))
@@ -597,4 +627,18 @@ pub async fn serve(app: Arc<App>, port: &str) -> Result<()> {
     tracing::info!("yap-fc daemon on 127.0.0.1:{port}");
     axum::serve(l, router).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::policy_allows;
+    #[test]
+    fn call_policy_filters_by_kind() {
+        assert!(policy_allows("balanced", "question") && policy_allows("balanced", "long_task") && !policy_allows("balanced", "update"));
+        assert!(policy_allows("all", "update"));
+        assert!(policy_allows("questions", "question") && !policy_allows("questions", "update") && !policy_allows("questions", "long_task"));
+        assert!(policy_allows("long", "long_task") && !policy_allows("long", "question"));
+        assert!(policy_allows("updates", "update") && policy_allows("updates", "long_task") && !policy_allows("updates", "question"));
+        assert!(policy_allows("long", "") && policy_allows("questions", "whatever")); // no kind: let it through
+    }
 }

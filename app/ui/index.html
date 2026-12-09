@@ -174,10 +174,17 @@
   summary::after { content: ""; width: 9px; height: 9px; border-right: 2px solid var(--faint); border-bottom: 2px solid var(--faint); transform: rotate(45deg) translate(-2px, -2px); transition: transform .25s var(--ease); }
   details[open] summary::after { transform: rotate(-135deg) translate(-2px, -2px); }
   details.fold { margin-bottom: 16px; padding: 0 14px; border: 1px solid var(--line); border-radius: 14px; background: rgba(255, 238, 220, .04); }
-  details.fold summary { padding: 11px 0; cursor: default; list-style: none; }
-  details.fold summary::after { display: none; }
+  details.fold summary { padding: 11px 0; list-style: none; }
   details.fold summary:focus-visible { outline: none; }
   details.fold:has(summary:focus-visible) { border-color: rgba(232, 137, 74, .6); }
+  .freq { display: grid; gap: 8px; margin-bottom: 16px; }
+  .freq label { display: flex; align-items: flex-start; gap: 12px; padding: 11px 14px; border: 1px solid var(--line); border-radius: 14px; background: rgba(255, 238, 220, .04); cursor: pointer; transition: border-color .2s, background .2s; }
+  .freq label:has(input:checked) { border-color: rgba(232, 137, 74, .6); background: rgba(255, 238, 220, .09); }
+  .freq label:has(input:focus-visible) { outline: 2px solid rgba(232, 137, 74, .6); outline-offset: 2px; }
+  .freq input { margin-top: 3px; accent-color: #e0703f; }
+  .freq b { display: block; font-weight: 500; }
+  .freq .tag { margin-left: 8px; font-size: 9px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--orange-hi); vertical-align: middle; }
+  .freq small { display: block; margin-top: 2px; color: var(--faint); font-size: 12px; }
   details.fold[open] summary { border-bottom: 1px solid var(--line); margin-bottom: 10px; }
   details.fold > section:last-child { margin-bottom: 16px; }
   summary small { margin-left: 8px; margin-right: auto; color: var(--faint); font-weight: 400; font-size: 12px; }
@@ -360,7 +367,19 @@
     </div>
   </div>
 
-  <details class="fold" id="voice-fold" open>
+  <section>
+    <h2>How often should Claude call you?</h2>
+    <div class="freq" role="radiogroup" aria-label="How often Claude calls">
+      <label><input type="radio" name="call_policy" value="balanced"><span class="txt"><b>Balanced <span class="tag">Default</span></b><small>Decisions only you can make, and long jobs when they finish.</small></span></label>
+      <label><input type="radio" name="call_policy" value="all"><span class="txt"><b>Everything</b><small>Questions, progress updates and finished tasks, big or small.</small></span></label>
+      <label><input type="radio" name="call_policy" value="questions"><span class="txt"><b>Only questions</b><small>Just when Claude is stuck or needs your call.</small></span></label>
+      <label><input type="radio" name="call_policy" value="long"><span class="txt"><b>Only long tasks</b><small>When something that ran 10+ minutes is done.</small></span></label>
+      <label><input type="radio" name="call_policy" value="updates"><span class="txt"><b>Status updates</b><small>What's done and what's left. No questions.</small></span></label>
+    </div>
+    <em class="hint">Applies after Save. Sessions already open follow it best-effort until restarted.</em>
+  </section>
+
+  <details class="fold" id="voice-fold">
     <summary>Voice &amp; pronunciation<small id="voice-now"></small></summary>
   <section>
     <h2>Voice <span style="text-transform:none;letter-spacing:0;font-weight:400">&middot; tap one to hear it</span></h2>
@@ -402,7 +421,7 @@
 <script>
 // opened in a plain browser (design preview): fake backend. Add ?login to see the sign-in screen.
 const invoke = window.__TAURI__ ? window.__TAURI__.core.invoke : async (c) => ({
-  get_settings: { settings: { user: "your-username", domain: "sip.linphone.org", callee: "", display_name: "Claude", voice: 18, wide: true, barge_in: true, soft: true, autostart: true, models_dir: "", pronunciations: "" }, has_password: !location.search.includes("login"), connected: location.search.includes("connected"), version: "0.1.0", status: "Ready. Claude can call you.", voices: [["am_puck (default, playful)", 18], ["am_adam", 11], ["am_echo", 12], ["am_eric", 13], ["am_fenrir", 14], ["am_liam", 15], ["am_michael", 16], ["am_onyx", 17], ["af_heart", 3], ["af_bella", 2], ["bm_daniel", 24], ["bm_george", 26]] },
+  get_settings: { settings: { user: "your-username", domain: "sip.linphone.org", callee: "", display_name: "Claude", voice: 18, wide: true, barge_in: true, soft: true, autostart: true, models_dir: "", pronunciations: "", call_policy: "balanced" }, has_password: !location.search.includes("login"), connected: location.search.includes("connected"), version: "0.1.0", status: "Ready. Claude can call you.", voices: [["am_puck (default, playful)", 18], ["am_adam", 11], ["am_echo", 12], ["am_eric", 13], ["am_fenrir", 14], ["am_liam", 15], ["am_michael", 16], ["am_onyx", 17], ["af_heart", 3], ["af_bella", 2], ["bm_daniel", 24], ["bm_george", 26]] },
 }[c] ?? null);
 const $ = (id) => document.getElementById(id);
 const textIds = ["user", "domain", "callee", "display_name", "models_dir", "pronunciations"];
@@ -508,6 +527,7 @@ async function refresh() {
   pron = parsePron($("pronunciations").value);
   renderPron();
   boolIds.forEach((k) => ($(k).checked = s[k]));
+  (document.querySelector('input[name=call_policy][value="' + s.call_policy + '"]') || document.querySelector('input[name=call_policy][value="balanced"]')).checked = true;
   voices = v.voices;
   pickVoice(s.voice);
   $("pwnote").textContent = hasPw ? "Saved in your OS keychain. Leave empty to keep it." : "";
@@ -520,6 +540,7 @@ function collect() {
   textIds.forEach((k) => (s[k] = $(k).value.trim()));
   boolIds.forEach((k) => (s[k] = $(k).checked));
   s.voice = parseInt($("voice").value, 10);
+  s.call_policy = document.querySelector("input[name=call_policy]:checked").value;
   return s;
 }
 
@@ -544,7 +565,6 @@ $("signin").onclick = async () => {
 $("back").onclick = () => go("main");
 $("edit-account").onclick = () => go("login", true);
 $("pause").onclick = async () => { await invoke("toggle_calls"); await refresh(); };
-$("voice-fold").querySelector("summary").onclick = (e) => e.preventDefault(); // voice stays open
 $("connect").onclick = async () => {
   $("connect").disabled = true;
   say("Connecting...", "wait");

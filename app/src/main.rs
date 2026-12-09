@@ -47,6 +47,7 @@ struct Settings {
     autostart: bool,
     models_dir: String,
     pronunciations: String,
+    call_policy: String, // balanced | all | questions | long | updates
 }
 
 impl Default for Settings {
@@ -63,6 +64,7 @@ impl Default for Settings {
             autostart: true,
             models_dir: String::new(),
             pronunciations: String::new(),
+            call_policy: "balanced".into(),
         }
     }
 }
@@ -150,6 +152,7 @@ fn apply(sh: &Shared, s: &Settings) {
     yapfc_engine::speech::set_pronunciations(&s.pronunciations);
     if let Some(app) = sh.app.lock().unwrap().as_ref() {
         app.speech.tts.lock().unwrap().sid = s.voice;
+        *app.policy.write().unwrap() = s.call_policy.clone();
         if let Some(c) = sip_cfg(s) {
             *app.cfg.write().unwrap() = c;
         }
