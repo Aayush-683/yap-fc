@@ -413,9 +413,18 @@ async fn call_start(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req
     Ok(format!("{out}{}", update_note(&app)))
 }
 
+/// Another session's call is up: converse, say and call_end are not this session's to use (checked before
+/// `gen` is bumped, so a stray request cannot cancel the owner's filler or dead-air timer).
+fn foreign(app: &App, sess: &str) -> Option<String> {
+    (*app.owner.lock().unwrap() != sess && app.in_call()).then(|| "[BUSY] the user is on a call that belongs to another agent session. Do not use converse, say or call_end on it; leave your update as text in chat.".into())
+}
+
 async fn converse(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>) -> Res {
     authed(&app, &h)?;
     let sess = session(&h);
+    if let Some(busy) = foreign(&app, &sess) {
+        return Ok(busy);
+    }
     app.gen.fetch_add(1, SeqCst);
     let mut slot = app.call.lock().await;
     let Some(call) = slot.as_mut() else { return Ok(no_call(&app, "[NO ACTIVE CALL] call call_start first")) };
@@ -438,6 +447,9 @@ async fn converse(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>)
 async fn say_only(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>) -> Res {
     authed(&app, &h)?;
     let sess = session(&h);
+    if let Some(busy) = foreign(&app, &sess) {
+        return Ok(busy);
+    }
     app.gen.fetch_add(1, SeqCst);
     let mut slot = app.call.lock().await;
     let Some(call) = slot.as_mut() else { return Ok(no_call(&app, "[NO ACTIVE CALL]")) };
@@ -558,6 +570,9 @@ async fn run_end(app: &App, text: &str) -> String {
 
 async fn call_end(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>) -> Res {
     authed(&app, &h)?;
+    if let Some(busy) = foreign(&app, &session(&h)) {
+        return Ok(busy);
+    }
     let out = run_end(&app, &r.text).await;
     Ok(format!("{out}{}", update_note(&app)))
 }
