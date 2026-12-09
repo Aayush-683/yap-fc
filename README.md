@@ -5,12 +5,15 @@
 # yap-fc
 
 **Claude Code phones you.**<br>
-A real two-way voice call when it needs a decision, or when a long task is done and you're away from the keyboard.
+A real two-way voice call when it needs a decision, or when a long task is done and you're away from the keyboard.<br>
+**No API key. No cloud voice. No per-minute bill.** Speech runs on your machine.
 
 [![Release](https://img.shields.io/github/v/release/Aayush-683/yap-fc?color=e8894a&label=release)](https://github.com/Aayush-683/yap-fc/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-e8894a)](LICENSE)
 [![Rust](https://img.shields.io/badge/built%20with-Rust%20%2B%20Tauri-e8894a)](#how-it-works)
 [![Platforms](https://img.shields.io/badge/Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-e8894a)](#install)
+[![No API key](https://img.shields.io/badge/API%20key-none%20needed-e8894a)](#why-yap-fc)
+[![Local speech](https://img.shields.io/badge/speech-100%25%20local-e8894a)](#why-yap-fc)
 [![yap-fc MCP server](https://glama.ai/mcp/servers/Aayush-683/yap-fc/badges/score.svg)](https://glama.ai/mcp/servers/Aayush-683/yap-fc)
 
 [Download](https://github.com/Aayush-683/yap-fc/releases/latest) &nbsp;·&nbsp; [Website](https://aayushgoel.dev/yap-fc) &nbsp;·&nbsp; [How it works](#how-it-works)
@@ -37,7 +40,17 @@ A real two-way voice call when it needs a decision, or when a long task is done 
 
 Yet Another Phone-bridge For Claude. Agents that run for ten minutes or an hour stop to ask a question, and you're not looking at the screen. A notification is easy to miss. A phone call isn't.
 
-yap-fc is a small tray app plus an MCP server. Claude rings your phone over a **free SIP account**, talks it through with you in a natural voice, and goes back to work. **Speech recognition and the voice both run on your machine**, so there's no per-minute bill and no audio goes to a speech API.
+yap-fc is a small tray app plus an MCP server, written in Rust. Claude rings your phone over a **free SIP account**, talks it through with you in a natural voice, and goes back to work.
+
+**There is no API key to get, paste or pay for.** Speech-to-text (Whisper), text-to-speech (Kokoro), voice activity (Silero) and speaker ID (wespeaker) all run locally through [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), so no audio ever leaves your machine and the only thing you sign up for is a free phone account.
+
+| | yap-fc | Typical cloud voice agent |
+| --- | --- | --- |
+| API keys | **None** | STT + TTS + LLM keys |
+| Audio | **Stays on your machine** | Streamed to third parties |
+| Cost | **Free, no minute cap** | Per-minute billing |
+| Infra | **One installer** | Relay server, app or LiveKit |
+| Who talks | **Claude, with the full session** | A second model relaying for it |
 
 ## Why it feels like a call, not a bot
 
@@ -55,7 +68,7 @@ yap-fc is a small tray app plus an MCP server. Claude rings your phone over a **
 
 Most ways of getting an agent to call you put a cloud voice AI, a relay server and a phone app in the middle. yap-fc cuts all three.
 
-- **Private.** Whisper and Kokoro run on your machine. No audio goes to a speech API, and there's no API key to manage.
+- **No API key, fully private.** Whisper and Kokoro run on your machine. No audio goes to a speech API, nothing to sign up for or rotate.
 - **Claude does the talking.** No second model relays for it, so Claude answers with the whole session in its head.
 - **Built for Claude Code only.** The MCP tools, the instructions Claude gets and the call behaviour are all tuned for it, instead of a lowest common denominator across agents.
 - **Nothing to host.** No relay, no Firebase, no LiveKit. One installer and a free Linphone account.
