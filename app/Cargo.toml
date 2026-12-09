@@ -1,6 +1,6 @@
 [package]
 name = "yap-fc"
-version = "0.2.7"
+version = "0.2.8"
 description = "Yet Another Phone-bridge For Claude"
 authors = ["Aayush Goel"]
 edition = "2021"

@@ -24,8 +24,10 @@ pub struct App {
     token: String,
     call: Mutex<Option<Call>>, // one phone line: one call at a time
     gen: AtomicU64,            // bumped by every request, so a pending filler knows it was overtaken
-    watchers: AtomicU64,       // bumped by every /heard poll: an older watcher sees it was replaced and exits
-    last_poll: AtomicU64,      // when (ms) a watcher last polled, to tell the agent it is not running
+    polls: std::sync::Mutex<std::collections::HashMap<String, Poll>>, // each agent session's /heard watcher
+    owner: std::sync::Mutex<String>, // the session that placed the current call: only its watcher hears it
+    cur_call: AtomicU64,             // bumped by every successful dial
+    timed_out: AtomicBool,           // the daemon hung up after long dead air
     pub paused: AtomicBool,    // the tray's Pause: no new calls while set
     pub wire: std::sync::RwLock<Option<crate::codec::Wire>>, // codec of the latest call
     pub update: std::sync::RwLock<Option<String>>, // version waiting to install, set by the tray app
@@ -42,7 +44,7 @@ impl App {
     }
 
     pub fn new(cfg: SipConfig, speech: Arc<Speech>, token: String) -> Arc<Self> {
-        let app = Arc::new(Self { cfg: std::sync::RwLock::new(cfg), speech, token, call: Mutex::new(None), gen: AtomicU64::new(0), watchers: AtomicU64::new(0), last_poll: AtomicU64::new(0), paused: AtomicBool::new(false), wire: Default::default(), update: Default::default(), installer: Default::default(), fillers: Default::default(), acked: AtomicBool::new(false), last_loss: Default::default() });
+        let app = Arc::new(Self { cfg: std::sync::RwLock::new(cfg), speech, token, call: Mutex::new(None), gen: AtomicU64::new(0), polls: Default::default(), owner: Default::default(), cur_call: AtomicU64::new(0), timed_out: AtomicBool::new(false), paused: AtomicBool::new(false), wire: Default::default(), update: Default::default(), installer: Default::default(), fillers: Default::default(), acked: AtomicBool::new(false), last_loss: Default::default() });
         let a = app.clone();
         std::thread::spawn(move || {
             render_fillers(&a);
@@ -56,6 +58,17 @@ impl App {
         run_end(self, "Great, the test worked. Talk to you later!").await;
         heard
     }
+}
+
+#[derive(Default)]
+struct Poll {
+    generation: u64, // bumped by each /heard poll: an older watcher of the same session sees it was replaced
+    last: u64,       // when (ms) the watcher last polled
+    reported: u64,   // the last call whose end this session's watcher has reported
+}
+
+fn session(h: &HeaderMap) -> String {
+    h.get("x-yapfc-session").and_then(|v| v.to_str().ok()).unwrap_or("").to_string()
 }
 
 #[derive(Deserialize, Default)]
@@ -276,7 +289,6 @@ fn arm_filler(app: Arc<App>) {
 
 async fn run_start(app: &Arc<App>, text: &str) -> String {
     app.gen.fetch_add(1, SeqCst);
-    app.last_poll.store(0, SeqCst); // a watcher from an earlier call does not count for this one
     let mut slot = app.call.lock().await;
     if let Some(old) = slot.take() {
         old.hangup().await;
@@ -293,6 +305,8 @@ async fn run_start(app: &Arc<App>, text: &str) -> String {
         }
     };
     *app.wire.write().unwrap() = Some(call.wire);
+    app.cur_call.fetch_add(1, SeqCst);
+    app.timed_out.store(false, SeqCst);
     let mut out = turn(&mut call, text, false).await;
     if call.is_ended() {
         let ip = call.local_ip.clone();
@@ -303,8 +317,54 @@ async fn run_start(app: &Arc<App>, text: &str) -> String {
         out.push_str(&net_note(app, &call));
         *slot = Some(call);
         arm_filler(app.clone());
+        arm_deadair(app.clone());
     }
     out
+}
+
+/// Dead air: the agent went quiet on a live call (heads-down in a tool). Every other 30 s the line gets a
+/// "still here"; after 8 rounds (4 min) the daemon says goodbye and hangs up itself, so nobody sits in silence.
+/// Any request (say, converse, call_end) bumps `gen` and cancels it.
+fn arm_deadair(app: Arc<App>) {
+    if std::env::var("YAPFC_FILLER").as_deref() == Ok("0") {
+        return;
+    }
+    let g = app.gen.load(SeqCst);
+    tokio::spawn(async move {
+        for round in 1..=8u32 {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            let mut slot = app.call.lock().await;
+            if app.gen.load(SeqCst) != g {
+                return;
+            }
+            let Some(call) = slot.as_ref().filter(|c| !c.is_ended()) else { return };
+            if call.user_talking() {
+                continue;
+            }
+            if round == 8 {
+                let mut call = slot.take().unwrap();
+                let _ = call.say("Sorry, this is taking a while. I'll call you back when it's done.").await;
+                app.timed_out.store(true, SeqCst);
+                let ip = call.local_ip.clone();
+                record_loss(&app, ip, call.hangup().await);
+                return;
+            }
+            if round % 2 == 1 {
+                if let Some(lines) = app.fillers[2].get().filter(|l| !l.is_empty()) {
+                    call.play_cached(&pick(lines, 2).1);
+                }
+            }
+        }
+    });
+}
+
+/// The reply when a tool needs a call and none is up.
+fn no_call(app: &App, plain: &str) -> String {
+    if app.timed_out.load(SeqCst) {
+        "[CALL ENDED] the daemon hung up after about 4 minutes of dead air from you. Finish the work, then call_start again if the user still needs you.".into()
+    } else {
+        plain.into()
+    }
 }
 
 /// Appended to call results (never mid-call) so Claude tells the user in chat, not on the phone.
@@ -336,15 +396,29 @@ async fn call_start(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req
     if app.paused.load(SeqCst) {
         return Ok("[PAUSED] the user paused calls from the tray. Do not retry; leave a text update and wait.".into());
     }
+    let sess = session(&h);
+    // one phone line: while another session is on a call, this one waits (checked first, so it never sets up a listener for nothing)
+    {
+        let slot = app.call.lock().await;
+        if slot.as_ref().is_some_and(|c| !c.is_ended()) && *app.owner.lock().unwrap() != sess {
+            return Ok("[BUSY] the user is on a call with another agent session right now, and there is one phone line. Do not ring: leave your update as text in chat, or try call_start again later once that call has ended.".into());
+        }
+    }
+    // the gate: no call rings unless this session's watcher is polling, so the user is always heard
+    if poll_age(&app, &sess) > 10_000 {
+        return Ok("[WATCH REQUIRED]".into());
+    }
+    *app.owner.lock().unwrap() = sess;
     let out = run_start(&app, &r.text).await;
     Ok(format!("{out}{}", update_note(&app)))
 }
 
 async fn converse(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>) -> Res {
     authed(&app, &h)?;
+    let sess = session(&h);
     app.gen.fetch_add(1, SeqCst);
     let mut slot = app.call.lock().await;
-    let Some(call) = slot.as_mut() else { return Ok("[NO ACTIVE CALL] call call_start first".into()) };
+    let Some(call) = slot.as_mut() else { return Ok(no_call(&app, "[NO ACTIVE CALL] call call_start first")) };
     let mut out = turn(call, &r.text, true).await;
     if call.is_ended() {
         let ended = slot.take().unwrap();
@@ -353,8 +427,9 @@ async fn converse(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>)
     } else {
         let note = instant_ack(&app, call, &out);
         out.push_str(&note);
-        out.push_str(watch_note(&app));
+        out.push_str(watch_note(&app, &sess));
         arm_filler(app.clone());
+        arm_deadair(app.clone());
     }
     Ok(out)
 }
@@ -362,9 +437,10 @@ async fn converse(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>)
 /// Speak without listening: returns as soon as the line is played, so the agent can keep working.
 async fn say_only(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>) -> Res {
     authed(&app, &h)?;
+    let sess = session(&h);
     app.gen.fetch_add(1, SeqCst);
     let mut slot = app.call.lock().await;
-    let Some(call) = slot.as_mut() else { return Ok("[NO ACTIVE CALL]".into()) };
+    let Some(call) = slot.as_mut() else { return Ok(no_call(&app, "[NO ACTIVE CALL]")) };
     if call.is_ended() {
         slot.take().unwrap().hangup().await;
         return Ok("[CALL ENDED]".into());
@@ -394,10 +470,11 @@ async fn say_only(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>)
     call.mark_handled(); // the watcher starts fresh after our own line
     // they may also have cut in during the line itself
     let said = call.gap_words().await.unwrap_or_default();
-    let mut out = format!("[SPOKEN] keep working, then use converse with the answer.{}", watch_note(&app));
+    let mut out = format!("[SPOKEN] keep working, then use converse with the answer.{}", watch_note(&app, &sess));
     if let Some(said) = heard(said, call) {
         out.push_str(&format!(" [the user said while you worked: \"{said}\"] Act on it now: if they asked you to call back later, say one short line and call_end."));
     }
+    arm_deadair(app.clone());
     Ok(out)
 }
 
@@ -405,32 +482,60 @@ fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
-/// A marker the MCP wrapper turns into "start the watcher": nobody has polled /heard for a while.
-fn watch_note(app: &App) -> &'static str {
-    if now_ms().saturating_sub(app.last_poll.load(SeqCst)) > 40_000 { "\n[WATCH NOT RUNNING]" } else { "" }
+/// How long ago (ms) this session's watcher last polled.
+fn poll_age(app: &App, sess: &str) -> u64 {
+    now_ms().saturating_sub(app.polls.lock().unwrap().get(sess).map_or(0, |p| p.last))
 }
 
-/// Long-poll for the `watch` helper: returns what the user says (once they pause) while the agent works.
-/// Empty after 25 s of nothing; [CALL ENDED] / [NO ACTIVE CALL] tell the helper to stop.
+/// A marker the MCP wrapper turns into "start the watcher": this session's watcher has not polled for a while.
+fn watch_note(app: &App, sess: &str) -> &'static str {
+    if poll_age(app, sess) > 40_000 { "\n[WATCH NOT RUNNING]" } else { "" }
+}
+
+/// Long-poll for a session's `watch` helper: returns what the user says (once they pause) while the agent works.
+/// Empty after 25 s of nothing. It idles while there is no call (the watcher must be up before call_start),
+/// reports `[CALL ENDED]` once per call, and stops only when replaced by a newer watcher of the same session.
 async fn heard(State(app): State<Arc<App>>, h: HeaderMap) -> Res {
     authed(&app, &h)?;
-    let me = app.watchers.fetch_add(1, SeqCst) + 1;
+    let sess = session(&h);
+    let me = {
+        let mut m = app.polls.lock().unwrap();
+        let p = m.entry(sess.clone()).or_default();
+        p.generation += 1;
+        if h.contains_key("x-yapfc-first") {
+            p.reported = app.cur_call.load(SeqCst); // a call that ended before this watcher started is not news
+        }
+        p.generation
+    };
     let t0 = std::time::Instant::now();
     while t0.elapsed() < Duration::from_secs(25) {
-        app.last_poll.store(now_ms(), SeqCst);
-        if app.watchers.load(SeqCst) != me {
-            return Ok("[WATCH REPLACED] another watcher is running, this one stops.".into());
-        }
         {
-            let mut slot = app.call.lock().await; // held for a moment only, so converse and say are never blocked
-            let Some(call) = slot.as_mut() else { return Ok("[NO ACTIVE CALL]".into()) };
-            if call.is_ended() {
-                return Ok("[CALL ENDED]".into());
+            let mut m = app.polls.lock().unwrap();
+            let p = m.entry(sess.clone()).or_default();
+            p.last = now_ms();
+            if p.generation != me {
+                return Ok("[WATCH REPLACED] another watcher is running, this one stops.".into());
             }
-            if let Some(said) = call.watch().await {
-                if said.split_whitespace().count() >= 2 && !is_filler_echo(&said) {
-                    tracing::info!("watch: the user said {said:?} while the agent worked");
-                    return Ok(said);
+        }
+        if *app.owner.lock().unwrap() == sess {
+            let mut slot = app.call.lock().await; // held for a moment only, so converse and say are never blocked
+            match slot.as_mut().filter(|c| !c.is_ended()) {
+                Some(call) => {
+                    if let Some(said) = call.watch().await {
+                        if said.split_whitespace().count() >= 2 && !is_filler_echo(&said) {
+                            tracing::info!("watch: the user said {said:?} while the agent worked");
+                            return Ok(said);
+                        }
+                    }
+                }
+                None => {
+                    let cur = app.cur_call.load(SeqCst);
+                    let mut m = app.polls.lock().unwrap();
+                    let p = m.entry(sess.clone()).or_default();
+                    if cur > p.reported {
+                        p.reported = cur;
+                        return Ok("[CALL ENDED]".into());
+                    }
                 }
             }
         }

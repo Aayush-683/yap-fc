@@ -20,7 +20,7 @@ Keep talking only if they ask something new or the answer you need is still miss
 WHEN YOU MUST LOOK SOMETHING UP OR THINK HARD: plain replies need no filler, just answer with converse. But if you must dig (a file, git, a command, real thought), your FIRST action, before any other tool call or long thinking, is the `say` tool with a short filler such as \"let me look into that\", \"one sec, checking\" or \"hmm, good question\". `say` returns instantly and does not wait for a reply, so call it in the same turn as the lookup. Do the lookup in the BACKGROUND: a quick one (git branch, git status, one file) as a Bash command with run_in_background; real digging as a read-only background agent on the cheapest model (Haiku, e.g. the `search` agent), never the main thread. If it takes over ten seconds, `say` \"still on it\". When you have the answer, deliver it with converse in one or two sentences. Do edits, commits and anything risky after the call or only on their explicit say-so, never silently mid-call. Do notes and side work after hanging up.";
 
 /// Sent in the MCP handshake, so every session that has this server knows when to call without being asked.
-const INSTRUCTIONS: &str = "yap-fc lets you phone the user. Every call tool takes one string argument named `text`, the words to say (if the tool schemas are deferred, load them with ToolSearch before the first call; a call without `text` speaks nothing).Use it on your own initiative, nobody has to ask. Call when a long task (about ten minutes or more, or anything run as a background job) has finished and the user may be away: say it is done and ask what is next, for example whether to open a pull request, or to commit and push if the branch is not production. Call when you are blocked or need a decision only the user can make. Do not call for quick answers, progress updates, or while the user is actively chatting with you. One call per finished task. The user is often in an office: keep calls to one or two short sentences in a relaxed tone, and never say project, client, repository or secret names aloud, say the task or the build instead. Once they have answered what you called about, or sound like they are wrapping up, say one short goodbye and end the call, do not keep the conversation going. After [NO ANSWER] do not retry; leave a text update and wait. Never end a call just because of silence or background noise: if you get [SILENCE] or [INTERRUPTED], check in naturally, in your own words, on whether now is a good moment for them, and wait. If not, ask when to call back or offer a text, then end. If a result contains [UPDATE AVAILABLE], tell the user in your chat reply (text only, never on the call) that yap-fc can be updated from its window; call the update tool only if they ask you to.";
+const INSTRUCTIONS: &str = "yap-fc lets you phone the user. Every call tool takes one string argument named `text`, the words to say (if the tool schemas are deferred, load them with ToolSearch before the first call; a call without `text` speaks nothing).Use it on your own initiative, nobody has to ask. A call only rings while a listener runs: if call_start answers with an [ERROR] giving a Monitor command, start that Monitor (load the Monitor tool with ToolSearch if it is deferred), then call call_start again. Call when a long task (about ten minutes or more, or anything run as a background job) has finished and the user may be away: say it is done and ask what is next, for example whether to open a pull request, or to commit and push if the branch is not production. Call when you are blocked or need a decision only the user can make. Do not call for quick answers, progress updates, or while the user is actively chatting with you. One call per finished task. The user is often in an office: keep calls to one or two short sentences in a relaxed tone, and never say project, client, repository or secret names aloud, say the task or the build instead. Once they have answered what you called about, or sound like they are wrapping up, say one short goodbye and end the call, do not keep the conversation going. After [NO ANSWER] do not retry; leave a text update and wait. Never end a call just because of silence or background noise: if you get [SILENCE] or [INTERRUPTED], check in naturally, in your own words, on whether now is a good moment for them, and wait. If not, ask when to call back or offer a text, then end. If a result contains [UPDATE AVAILABLE], tell the user in your chat reply (text only, never on the call) that yap-fc can be updated from its window; call the update tool only if they ask you to.";
 
 fn tools() -> Value {
     let text = |d: &str| json!({"type": "object", "properties": {"text": {"type": "string", "description": d}}, "required": ["text"]});
@@ -73,17 +73,27 @@ fn words(args: &Value) -> &str {
     args.get("text").or_else(|| args.get("message")).and_then(Value::as_str).unwrap_or("")
 }
 
-fn forward(route: &str, args: &Value) -> String {
+/// One wrapper process = one agent session: the daemon keys its watcher and its call to this id.
+fn session_id() -> &'static str {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| {
+        let ns = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        format!("{:x}{:x}", std::process::id(), ns & 0xffff_ffff)
+    })
+}
+
+fn forward(route: &str, args: &Value, sess: &str, first: bool) -> String {
     let base = std::env::var("YAPFC_URL").unwrap_or("http://127.0.0.1:7788".into());
     let token = match yapfc_engine::config::load_or_create_token() {
         Ok(t) => t,
         Err(e) => return format!("[ERROR] token: {e}"),
     };
     let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(300)).build();
-    match agent
-        .post(&format!("{base}/{route}"))
-        .set("x-yapfc-token", &token)
-        .send_json(json!({"text": words(args)}))
+    let mut req = agent.post(&format!("{base}/{route}")).set("x-yapfc-token", &token).set("x-yapfc-session", sess);
+    if first {
+        req = req.set("x-yapfc-first", "1"); // a new watcher: ignore calls that ended before it started
+    }
+    match req.send_json(json!({"text": words(args)}))
     {
         Ok(r) => r.into_string().unwrap_or_else(|e| format!("[ERROR] {e}")),
         Err(ureq::Error::Status(c, _)) => format!("[ERROR] daemon replied HTTP {c}"),
@@ -112,16 +122,14 @@ fn handle(msg: &Value) -> Option<Value> {
             let text = if matches!(name, "converse" | "say") && words(&args).trim().is_empty() {
                 "[ERROR] no `text` argument, so nothing was spoken. Call again with the words to say in `text`.".to_string()
             } else {
-                let mut out = once_per_session(forward(name, &args));
-                // the daemon saw no watcher: remind the agent, but only a few times, so a setup without Monitor is not nagged
-                if out.contains("[WATCH NOT RUNNING]") {
-                    use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
-                    static REMINDERS: AtomicU32 = AtomicU32::new(0);
-                    let note = if REMINDERS.fetch_add(1, SeqCst) < 3 { watch_hint() } else { String::new() };
-                    out = out.replace("\n[WATCH NOT RUNNING]", &note);
+                let out = once_per_session(forward(name, &args, session_id(), false));
+                if out.starts_with("[WATCH REQUIRED]") {
+                    // the gate: no listener, so the daemon did not ring. Only the agent can start the Monitor.
+                    format!("[ERROR] No call was placed: nothing is listening for the user yet. Start a background Monitor NOW with the command {} and timeout_ms 1800000 (load the Monitor tool with ToolSearch first if it is deferred), then call call_start again with the same text. This is required before every call.", watch_cmd())
+                } else {
+                    // the watcher died mid-call (its Monitor timed out): tell the agent every time
+                    out.replace("\n[WATCH NOT RUNNING]", &watch_hint())
                 }
-                let answered = out.contains("User replied") || out.starts_with("[SILENCE]");
-                if name == "call_start" && answered && !out.contains("ENDED") { format!("{out}{}", watch_hint()) } else { out }
             };
             json!({"content": [{"type": "text", "text": text}], "isError": text.starts_with("[ERROR]")})
         }
@@ -135,11 +143,18 @@ fn handle(msg: &Value) -> Option<Value> {
 /// says something while the agent works, so Claude Code delivers it at once. Ends with the call.
 fn watch() {
     let started = std::time::Instant::now();
-    // ends with the call, when replaced by a newer watcher, or if the daemon goes away; the cap is a last resort
+    let sess = std::env::args().nth(2).unwrap_or_default();
+    let mut first = true;
+    // outlives calls (it must be listening before the next call_start); ends when replaced by a newer watcher
+    // of the same session or if the daemon goes away; the cap is a last resort
     while started.elapsed() < Duration::from_secs(6 * 3600) {
-        let said = forward("heard", &Value::Null);
+        let said = forward("heard", &Value::Null, &sess, std::mem::take(&mut first));
         if said.starts_with('[') {
             println!("{said}");
+            let _ = std::io::stdout().flush();
+            if said.starts_with("[CALL ENDED]") {
+                continue;
+            }
             return;
         }
         if !said.trim().is_empty() {
@@ -149,10 +164,15 @@ fn watch() {
     }
 }
 
-/// Appended to a successful call_start: how to hear the user while the agent keeps working.
-fn watch_hint() -> String {
+/// The Monitor command for this session's watcher.
+fn watch_cmd() -> String {
     let exe = std::env::current_exe().map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_else(|_| "yap-fc-mcp".into());
-    format!("\n[WATCH] To hear the user while you keep working, start a background Monitor now with the command \"{exe}\" watch and timeout_ms 1800000 (load the Monitor tool with ToolSearch first if it is deferred; if it expires during a long call, start it again). Each line it prints is something the user just said: act on it at once (if they ask for a call back, say one short line with say, finish or park the work, then call_end).")
+    format!("\"{exe}\" watch {}", session_id())
+}
+
+/// Mid-call, when the watcher has stopped: how to hear the user while the agent keeps working.
+fn watch_hint() -> String {
+    format!("\n[WATCH] The listener stopped, so you cannot hear the user while you work. Start a background Monitor now with the command {} and timeout_ms 1800000 (it expires after 30 minutes; start it again then). Each line it prints is something the user just said: act on it at once (if they ask for a call back, say one short line with say, finish or park the work, then call_end).", watch_cmd())
 }
 
 fn main() {
