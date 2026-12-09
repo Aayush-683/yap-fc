@@ -553,7 +553,12 @@ async fn heard(State(app): State<Arc<App>>, h: HeaderMap) -> Res {
             }
         }
         if *app.owner.lock().unwrap() == sess {
-            let mut slot = app.call.lock().await; // held for a moment only, so converse and say are never blocked
+            // converse holds the lock for a whole turn: never wait on it, or the heartbeat above goes stale
+            // and the agent is wrongly told the listener stopped
+            let Ok(mut slot) = app.call.try_lock() else {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                continue;
+            };
             match slot.as_mut().filter(|c| !c.is_ended()) {
                 Some(call) => {
                     if let Some(said) = call.watch().await {

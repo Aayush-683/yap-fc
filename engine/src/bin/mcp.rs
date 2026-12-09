@@ -170,10 +170,27 @@ fn watch() {
     let started = std::time::Instant::now();
     let sess = std::env::args().nth(2).unwrap_or_default();
     let mut first = true;
+    let mut fails = 0u32;
     // outlives calls (it must be listening before the next call_start); ends when replaced by a newer watcher
-    // of the same session or if the daemon goes away; the cap is a last resort
+    // of the same session or after repeated daemon errors; the cap is a last resort
     while started.elapsed() < Duration::from_secs(6 * 3600) {
-        let said = forward("heard", &Value::Null, &sess, std::mem::take(&mut first));
+        let said = forward("heard", &Value::Null, &sess, first);
+        if said.starts_with("[ERROR]") {
+            // a blip (daemon restarting, busy) must not kill the listener: retry, give up after 5 in a row
+            fails += 1;
+            if fails >= 5 {
+                let msg = format!("[LISTENER FAILED] gave up after {fails} errors in a row, last: {said}. Details in watcher.log. Restart it by hand with the same Monitor command.");
+                log_watch(&msg);
+                println!("{msg}");
+                let _ = std::io::stdout().flush();
+                return;
+            }
+            log_watch(&format!("retry {fails}/5: {said}"));
+            std::thread::sleep(Duration::from_secs(u64::from(fails) * 2));
+            continue;
+        }
+        fails = 0;
+        first = false;
         if said.starts_with('[') {
             println!("{said}");
             let _ = std::io::stdout().flush();
@@ -186,6 +203,15 @@ fn watch() {
             println!("User said: \"{}\"", said.trim().replace('"', ""));
             let _ = std::io::stdout().flush();
         }
+    }
+}
+
+/// Append to `watcher.log` next to the token (the app's own log is held open by the app).
+fn log_watch(line: &str) {
+    let Some(dir) = yapfc_engine::config::token_path().parent().map(std::path::Path::to_path_buf) else { return };
+    let ns = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("watcher.log")) {
+        let _ = writeln!(f, "{ns} {line}");
     }
 }
 
