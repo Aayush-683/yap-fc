@@ -43,6 +43,7 @@ yap-fc is a small tray app plus an MCP server. Claude rings your phone over a **
 
 - **It waits for you to finish.** Patience grows the longer you've been talking, so a pause to think doesn't cut you off.
 - **Talk over it and it stops.** Barge-in works like a person being interrupted.
+- **Only your voice counts.** Enroll once (Claude rings you and you talk for ten seconds) and yap-fc ignores colleagues and passers-by, so a noisy office doesn't derail the call. The app asks the first time it starts; turn it off any time in Settings.
 - **Claude hears you while it works.** Say "call me back when it's done" during a long job and Claude gets it right away, through a small background watcher it must start before the call rings (the call is refused until it runs). Only one session can hold the line; others are told to text instead. If Claude goes quiet on a live call, the line gets a "still here" and after 4 minutes it hangs up with a call-back promise. Nothing you say is lost either way.
 - **You choose how often Claude calls.** Balanced (default), everything, only questions, only long tasks, or status updates only. Claude labels each call (`kind`: question, long_task or update) and a call of a kind you turned off is refused, so the setting applies to open sessions too.
 - **No dead air.** While Claude digs into something, a short "one sec" keeps the line alive.
@@ -72,9 +73,11 @@ Most ways of getting an agent to call you put a cloud voice AI, a relay server a
 
 **3. Sign in to yap-fc.** Open it and enter the same **SIP username** and **SIP password**. Leave the SIP domain at its default (`sip.linphone.org`) and "Number or address to call" empty, so it rings your own account. It checks the details without ringing you.
 
-**4. Test it.** Press **Try calling me**. Your phone should ring; answer and you'll hear the voice. The first launch downloads about 500 MB of speech models, so give it a minute before the first call.
+**4. Test it.** Press **Try calling me**. Your phone should ring; answer and you'll hear the voice. The first launch downloads about 550 MB of speech models, so give it a minute before the first call.
 
-**5. Connect Claude Code.** Press **Connect to Claude Code** (needs the `claude` CLI), then start a **new** Claude Code session. Claude will now call you when a long task finishes or it needs a decision.
+**5. Teach it your voice (recommended).** Press **Enroll**, answer the call and keep talking for ten seconds. From then on other voices nearby are ignored. Skip it and everyone in earshot is heard.
+
+**6. Connect Claude Code.** Press **Connect to Claude Code** (needs the `claude` CLI), then start a **new** Claude Code session. Claude will now call you when a long task finishes or it needs a decision.
 
 **Want Claude to call more often?** Add this to `~/.claude/CLAUDE.md`: "If the yap-fc tools are available, phone me when a task finishes or when you need a decision, and start the watch monitor the call result tells you about."
 
@@ -104,7 +107,7 @@ Claude Code ──MCP──▶ yap-fc-mcp ──127.0.0.1──▶ yap-fc tray a
 - **`yap-fc-mcp`** gives Claude five tools: `call_start`, `converse`, `say`, `update`, `call_end`, and instructions for when to use them (a finished long task, a blocker, a decision. Never for quick answers).
 - **`yap-fc-mcp watch`** is a tiny helper Claude runs in the background during a call (as a Claude Code Monitor). It prints one line each time you say something while Claude is busy, so Claude reacts at once, and it lives for the session (up to 30 minutes per Monitor), across calls. While you're silent it prints nothing, so it costs no tokens.
 - **The tray app** holds the SIP registration and the speech models, and only listens on `127.0.0.1` behind a per-install token.
-- **Speech:** [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) running Whisper (base.en) for listening, Kokoro for the voice, and Silero for voice-activity detection.
+- **Speech:** [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) running Whisper (base.en) for listening, Kokoro for the voice, Silero for voice-activity detection, and a small speaker-ID model (wespeaker) that keeps only your voice.
 
 Pause calls from the main window or the tray icon (right-click for **Open**, **Pause calls**, **Quit**). While paused, Claude leaves a text update instead of ringing.
 
@@ -133,10 +136,12 @@ Environment knobs: `YAPFC_MODELS` (models folder), `YAPFC_FILLER=0` (turn off th
 - [X] Pause and resume calls from the window or tray
 - [X] In-app updates and a listing in the official MCP registry
 - [X] Claude hears you while it works (background watcher), and call-back requests are honoured
+- [X] Only-my-voice: enroll once and background voices are ignored
 - [X] macOS build is ad-hoc signed, and Connect finds `claude` on macOS and Linux
 
 **Next**
 
+- [ ] **More languages, coming soon:** pick a language in Settings and its speech model downloads on demand, then choose a voice for it. English stays the default and the only auto-download.
 - [ ] **Incoming calls:** ring Claude from your phone to hand it a task or ask a question.
   > Needs a second SIP account, an allow-list so only you can ring it, and a headless Claude session started on answer
   >
