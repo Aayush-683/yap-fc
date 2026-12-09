@@ -561,7 +561,12 @@ async fn heard(State(app): State<Arc<App>>, h: HeaderMap) -> Res {
             };
             match slot.as_mut().filter(|c| !c.is_ended()) {
                 Some(call) => {
-                    if let Some(said) = call.watch().await {
+                    let audio = call.watch();
+                    drop(slot); // transcribe without the call lock: a slow Whisper run must never delay a spoken line
+                    if let Some(audio) = audio {
+                        let sp = app.speech.clone();
+                        let said = tokio::task::spawn_blocking(move || sp.stt.lock().unwrap().transcribe(&audio)).await.unwrap_or_default();
+                        let said = said.trim().to_string();
                         if said.split_whitespace().count() >= 2 && !is_filler_echo(&said) {
                             tracing::info!("watch: the user said {said:?} while the agent worked");
                             return Ok(said);

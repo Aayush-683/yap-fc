@@ -469,9 +469,9 @@ impl Call {
         self.watch_buf.clear();
     }
 
-    /// Listens in the background while the agent works: once the user has spoken and paused, returns
-    /// what they said, so it can reach the agent at once instead of at its next turn.
-    pub async fn watch(&mut self) -> Option<String> {
+    /// Background listening while the agent works: once the user has spoken and paused, hands back their audio.
+    /// Cheap and sync, so the caller can transcribe it after releasing the call lock (Whisper must never stall a line).
+    pub fn watch(&mut self) -> Option<Vec<f32>> {
         while let Ok(f) = self.inbound.try_recv() {
             self.watch_buf.extend(f);
         }
@@ -485,12 +485,7 @@ impl Call {
         }
         self.watch_since = now_ms();
         let audio = std::mem::take(&mut self.watch_buf);
-        if audio.len() < 8_000 {
-            return None;
-        }
-        let sp = self.speech.clone();
-        let text = tokio::task::spawn_blocking(move || sp.stt.lock().unwrap().transcribe(&audio)).await.ok()?;
-        Some(text.trim().to_string()).filter(|t| !t.is_empty())
+        (audio.len() >= 8_000).then_some(audio)
     }
 
     /// Forgets speech kept from the gap (it was only an echo or noise).
