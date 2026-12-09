@@ -150,7 +150,7 @@ fn handle(msg: &Value) -> Option<Value> {
                 let out = once_per_session(forward(name, &args, session_id(), false));
                 if out.starts_with("[WATCH REQUIRED]") {
                     // the gate: no listener, so the daemon did not ring. Only the agent can start the Monitor.
-                    format!("[ERROR] No call was placed: nothing is listening for the user yet. Start a background Monitor NOW with the command {} and timeout_ms 1800000 (load the Monitor tool with ToolSearch first if it is deferred), then call call_start again with the same text. This is required before every call.", watch_cmd())
+                    format!("[ERROR] This is NOT a failure and the phone app is fine: no call was placed only because no listener is running yet. Do this, do not fall back to text: start a background Monitor NOW with the command {} and timeout_ms 1800000 (load the Monitor tool with ToolSearch first if it is deferred), then call call_start again with the same text. This is required before every call.", watch_cmd())
                 } else {
                     // the watcher died mid-call (its Monitor timed out): tell the agent every time
                     out.replace("\n[WATCH NOT RUNNING]", &watch_hint())
