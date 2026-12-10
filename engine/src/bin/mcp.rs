@@ -1,7 +1,7 @@
 //! yap-fc MCP server (stdio). Thin wrapper: forwards tool calls to the local daemon.
 //! Register:  claude mcp add yap-fc --scope user -- <path>\mcp.exe
 use serde_json::{json, Value};
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
 use std::time::Duration;
 
 const SPEECH_RULES: &str = "Your text is read aloud by a speech engine on a live phone call. \
@@ -22,7 +22,7 @@ WHEN YOU MUST LOOK SOMETHING UP OR THINK HARD: plain replies need no filler, jus
 /// Sent in the MCP handshake, so every session that has this server knows when to call without being asked.
 const INSTR_HEAD: &str = "yap-fc lets you phone the user. Every call tool takes one string argument named `text`, the words to say (if the tool schemas are deferred, load them with ToolSearch before the first call; a call without `text` speaks nothing).Use it on your own initiative, nobody has to ask. A call only rings while a listener runs: if call_start answers with an [ERROR] giving a Monitor command, start that Monitor (load the Monitor tool with ToolSearch if it is deferred), then call call_start again. ";
 
-const INSTR_TAIL: &str = "The user is often in an office: keep calls to one or two short sentences in a relaxed tone, and never say project, client, repository or secret names aloud, say the task or the build instead. Once they have answered what you called about, or sound like they are wrapping up, say one short goodbye and end the call, do not keep the conversation going. After [NO ANSWER] do not retry; leave a text update and wait. Never end a call just because of silence or background noise: if you get [SILENCE] or [INTERRUPTED], check in naturally, in your own words, on whether now is a good moment for them, and wait. If not, ask when to call back or offer a text, then end. If a result contains [UPDATE AVAILABLE], tell the user in your chat reply (text only, never on the call) that yap-fc can be updated from its window; call the update tool only if they ask you to.";
+const INSTR_TAIL: &str = "The listener (Monitor) timing out, ending or being replaced is housekeeping, never a reason to call: restart it silently when you next need a call, and never phone the user about the listener. The user is often in an office: keep calls to one or two short sentences in a relaxed tone, and never say project, client, repository or secret names aloud, say the task or the build instead. Once they have answered what you called about, or sound like they are wrapping up, say one short goodbye and end the call, do not keep the conversation going. After [NO ANSWER] do not retry; leave a text update and wait. Never end a call just because of silence or background noise: if you get [SILENCE] or [INTERRUPTED], check in naturally, in your own words, on whether now is a good moment for them, and wait. If not, ask when to call back or offer a text, then end. If a result contains [UPDATE AVAILABLE], tell the user in your chat reply (text only, never on the call) that yap-fc can be updated from its window; call the update tool only if they ask you to.";
 
 /// The "when to call" part of the instructions, per the user's call-frequency setting.
 fn when_to_call(policy: &str) -> &'static str {
@@ -98,6 +98,11 @@ fn words(args: &Value) -> &str {
     args.get("text").or_else(|| args.get("message")).and_then(Value::as_str).unwrap_or("")
 }
 
+fn parent_pid() -> u32 {
+    static P: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *P.get_or_init(yapfc_engine::hooks::parent_pid)
+}
+
 /// One wrapper process = one agent session: the daemon keys its watcher and its call to this id.
 fn session_id() -> &'static str {
     static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -108,6 +113,10 @@ fn session_id() -> &'static str {
 }
 
 fn forward(route: &str, args: &Value, sess: &str, first: bool) -> String {
+    forward_h(route, args, sess, first, &[])
+}
+
+fn forward_h(route: &str, args: &Value, sess: &str, first: bool, extra: &[(&str, String)]) -> String {
     let base = std::env::var("YAPFC_URL").unwrap_or("http://127.0.0.1:7788".into());
     let token = match yapfc_engine::config::load_or_create_token() {
         Ok(t) => t,
@@ -115,6 +124,11 @@ fn forward(route: &str, args: &Value, sess: &str, first: bool) -> String {
     };
     let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(300)).build();
     let mut req = agent.post(&format!("{base}/{route}")).set("x-yapfc-token", &token).set("x-yapfc-session", sess);
+    // the agent session that started this wrapper: the daemon tells hooks of other sessions apart by it
+    req = req.set("x-yapfc-ppid", &parent_pid().to_string());
+    for (k, v) in extra {
+        req = req.set(k, v);
+    }
     if first {
         req = req.set("x-yapfc-first", "1"); // a new watcher: ignore calls that ended before it started
     }
@@ -200,7 +214,7 @@ fn watch() {
             return;
         }
         if !said.trim().is_empty() {
-            println!("User said: \"{}\"", said.trim().replace('"', ""));
+            println!("[LIVE CALL] User said on the phone: \"{}\". They are waiting on the line: reply now with the yap-fc say tool, one short line saying back what you heard. Confirm before starting any new task; act directly only if it clearly answers your own question. If they ask for a call back, say one line and call_end.", said.trim().replace('"', ""));
             let _ = std::io::stdout().flush();
         }
     }
@@ -226,9 +240,32 @@ fn watch_hint() -> String {
     format!("\n[WATCH] The listener stopped, so you cannot hear the user while you work. Start a background Monitor now with the command {} and timeout_ms 1800000 (it expires after 30 minutes; start it again then). Each line it prints is something the user just said: act on it at once (if they ask for a call back, say one short line with say, finish or park the work, then call_end).", watch_cmd())
 }
 
+/// `yap-fc-mcp hook post|stop`: Claude Code hooks. They show the user's unanswered phone words in every
+/// tool result (post) and refuse to stop while any are waiting (stop), so a model cannot miss that someone is on the line.
+fn hook(kind: &str) {
+    let mut input = String::new();
+    let _ = std::io::stdin().read_to_string(&mut input);
+    let v: Value = serde_json::from_str(&input).unwrap_or(Value::Null);
+    let anc = yapfc_engine::hooks::ancestors().iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+    let text = forward_h("pending", &Value::Null, "", false, &[("x-yapfc-anc", anc)]);
+    if text.trim().is_empty() || text.starts_with("[ERROR]") {
+        return;
+    }
+    if kind == "stop" {
+        // stop_hook_active: already blocked once this turn, never loop forever
+        if v.get("stop_hook_active").and_then(Value::as_bool) != Some(true) {
+            println!("{}", json!({"decision": "block", "reason": text}));
+        }
+    } else {
+        println!("{}", json!({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}}));
+    }
+}
+
 fn main() {
-    if std::env::args().nth(1).as_deref() == Some("watch") {
-        return watch();
+    match std::env::args().nth(1).as_deref() {
+        Some("watch") => return watch(),
+        Some("hook") => return hook(&std::env::args().nth(2).unwrap_or_default()),
+        _ => {}
     }
     let stdin = std::io::stdin();
     let mut out = std::io::stdout();

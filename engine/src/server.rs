@@ -36,6 +36,9 @@ pub struct App {
     fillers: [std::sync::OnceLock<Vec<Line>>; 3], // rendered in the background at start-up, instant tier first
     acked: AtomicBool,                             // the last turn got an instant ack
     last_loss: std::sync::Mutex<Option<(String, f32)>>, // (local address, % packets lost) of the last call
+    owner_pid: std::sync::atomic::AtomicU32, // the agent process behind `owner`: hooks of other sessions stay quiet
+    hook_seen: AtomicU64, // when (ms) a Claude Code hook last asked /pending: hooks hear the user without a Monitor
+    pending: std::sync::Mutex<Vec<(u64, String)>>, // what the user said that the agent has not answered yet (ms, words)
 }
 
 impl App {
@@ -45,7 +48,7 @@ impl App {
     }
 
     pub fn new(cfg: SipConfig, speech: Arc<Speech>, token: String) -> Arc<Self> {
-        let app = Arc::new(Self { cfg: std::sync::RwLock::new(cfg), speech, token, call: Mutex::new(None), gen: AtomicU64::new(0), polls: Default::default(), owner: Default::default(), cur_call: AtomicU64::new(0), timed_out: AtomicBool::new(false), paused: AtomicBool::new(false), policy: std::sync::RwLock::new("balanced".into()), wire: Default::default(), update: Default::default(), installer: Default::default(), fillers: Default::default(), acked: AtomicBool::new(false), last_loss: Default::default() });
+        let app = Arc::new(Self { cfg: std::sync::RwLock::new(cfg), speech, token, call: Mutex::new(None), gen: AtomicU64::new(0), polls: Default::default(), owner: Default::default(), cur_call: AtomicU64::new(0), timed_out: AtomicBool::new(false), paused: AtomicBool::new(false), policy: std::sync::RwLock::new("balanced".into()), wire: Default::default(), update: Default::default(), installer: Default::default(), fillers: Default::default(), acked: AtomicBool::new(false), last_loss: Default::default(), pending: Default::default(), hook_seen: AtomicU64::new(0), owner_pid: Default::default() });
         let a = app.clone();
         std::thread::spawn(move || {
             render_fillers(&a);
@@ -95,6 +98,10 @@ struct Poll {
     reported: u64,   // the last call whose end this session's watcher has reported
 }
 
+fn header_u32(h: &HeaderMap, k: &str) -> u32 {
+    h.get(k).and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).unwrap_or(0)
+}
+
 fn session(h: &HeaderMap) -> String {
     h.get("x-yapfc-session").and_then(|v| v.to_str().ok()).unwrap_or("").to_string()
 }
@@ -136,7 +143,7 @@ fn reply(user: Option<String>, ended: bool) -> String {
     match (user, ended) {
         (Some(t), true) => format!("User replied: \"{t}\" then the call ENDED."),
         (Some(t), false) => format!("User replied: \"{t}\""),
-        (None, true) => "[CALL ENDED]".into(),
+        (None, true) => ENDED.into(),
         (None, false) => "[SILENCE] user said nothing. Do not hang up on one silence: check in once, in your own words, then wait.".into(),
     }
 }
@@ -156,7 +163,7 @@ fn is_filler_echo(said: &str) -> bool {
 /// Don't speak it: hand the agent everything the user said instead (like a queued message in a chat).
 async fn turn(call: &mut Call, text: &str, steer: bool) -> String {
     if call.is_ended() {
-        return "[CALL ENDED]".into();
+        return ENDED.into();
     }
     let mut steered = false;
     let mut raw = String::new();
@@ -178,7 +185,7 @@ async fn turn(call: &mut Call, text: &str, steer: bool) -> String {
         }
     }
     if call.is_ended() {
-        return "[CALL ENDED]".into();
+        return ENDED.into();
     }
     let cut = call.interrupted;
     let gap = std::mem::take(&mut call.spoke_in_gap);
@@ -217,6 +224,12 @@ async fn turn(call: &mut Call, text: &str, steer: bool) -> String {
 
 /// Short lines rendered once at start-up and played from memory, so they cost no synthesis time.
 /// "Instant" acknowledges a longer reply the moment it is heard; "wait" and "later" cover a slow agent.
+/// Every call-ended signal tells the agent what to do, so it calls back instead of falling back to text.
+const ENDED: &str = "[CALL ENDED] the line is closed. Do not keep working silently: when the work is done, call_start (kind long_task) with the result. Call call_end only if a call is still up.";
+
+/// What the idle listener prints when the call ends: news, not a task, so it cannot prompt a pointless call.
+const ENDED_NOTE: &str = "[CALL ENDED] the call is over. Informational only: do nothing unless the user asked for work on that call that is still unfinished.";
+
 const INSTANT: [&str; 6] = ["Right, okay.", "Okay, so.", "I see.", "Ah, right.", "Yeah, okay.", "Oh, okay."];
 const WAIT: [&str; 3] = ["Hang on.", "Give me a sec.", "Okay, one moment."];
 const LATER: [&str; 4] = ["Still here, one sec.", "Sorry, still on it.", "Almost there.", "Bear with me."];
@@ -335,6 +348,7 @@ fn arm_filler(app: Arc<App>) {
 
 async fn run_start(app: &Arc<App>, text: &str) -> String {
     app.gen.fetch_add(1, SeqCst);
+    app.pending.lock().unwrap().clear();
     let mut slot = app.call.lock().await;
     if let Some(old) = slot.take() {
         old.hangup().await;
@@ -455,10 +469,12 @@ async fn call_start(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req
         }
     }
     // the gate: no call rings unless this session's watcher is polling, so the user is always heard
-    if poll_age(&app, &sess) > 10_000 {
+    if poll_age(&app, &sess) > 10_000 && !hooked(&app) {
         return Ok("[WATCH REQUIRED]".into());
     }
+    tracing::info!("call_start by session {sess} (agent pid {}): {:?}", header_u32(&h, "x-yapfc-ppid"), r.text);
     *app.owner.lock().unwrap() = sess;
+    app.owner_pid.store(header_u32(&h, "x-yapfc-ppid"), SeqCst);
     let out = run_start(&app, &r.text).await;
     Ok(format!("{out}{}", update_note(&app)))
 }
@@ -476,6 +492,7 @@ async fn converse(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>)
         return Ok(busy);
     }
     app.gen.fetch_add(1, SeqCst);
+    app.pending.lock().unwrap().clear(); // converse is the answer
     let mut slot = app.call.lock().await;
     let Some(call) = slot.as_mut() else { return Ok(no_call(&app, "[NO ACTIVE CALL] call call_start first")) };
     let mut out = turn(call, &r.text, true).await;
@@ -505,7 +522,7 @@ async fn say_only(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>)
     let Some(call) = slot.as_mut() else { return Ok(no_call(&app, "[NO ACTIVE CALL]")) };
     if call.is_ended() {
         slot.take().unwrap().hangup().await;
-        return Ok("[CALL ENDED]".into());
+        return Ok(ENDED.into());
     }
     // what the user said while the agent was working: nobody else would hand it over until the next converse.
     // Check before speaking: a stale "still on it" over their words is worse than saying nothing.
@@ -513,6 +530,7 @@ async fn say_only(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>)
         if said.split_whitespace().count() >= 2 && !is_filler_echo(&said) {
             tracing::info!("say: the user spoke while the agent worked ({said:?})");
             call.drop_gap(); // reported here, so the next converse must not repeat it
+            park(&app, &said);
             Some(said.replace('"', ""))
         } else {
             if !said.is_empty() {
@@ -524,24 +542,66 @@ async fn say_only(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>)
     let _ = call.stash_gap();
     let said = call.gap_words().await.unwrap_or_default();
     if let Some(said) = heard(said, call) {
-        return Ok(format!("[NOT SPOKEN: you were going to say \"{}\"; the user spoke meanwhile] [the user said while you worked: \"{said}\"] Act on it now: if they asked you to call back later, say one short line and call_end.", r.text));
+        arm_filler(app.clone());
+        arm_deadair(app.clone());
+        return Ok(format!("[NOT SPOKEN: you were going to say \"{}\"; the user spoke meanwhile] [the user said while you worked: \"{said}\"] They are waiting on the line: say back what you heard in one short line with say, and confirm before starting any new task; act directly only if it clearly answers your own question. If they ask for a call back, say one line and call_end.", r.text));
     }
     if let Err(e) = call.say(&r.text).await {
         return Ok(format!("[ERROR] {e}"));
     }
+    app.pending.lock().unwrap().clear(); // the line is spoken: the user got an answer
     call.mark_handled(); // the watcher starts fresh after our own line
     // they may also have cut in during the line itself
     let said = call.gap_words().await.unwrap_or_default();
     let mut out = format!("[SPOKEN] keep working, then use converse with the answer.{}", watch_note(&app, &sess));
     if let Some(said) = heard(said, call) {
-        out.push_str(&format!(" [the user said while you worked: \"{said}\"] Act on it now: if they asked you to call back later, say one short line and call_end."));
+        out.push_str(&format!(" [the user said while you worked: \"{said}\"] They are waiting on the line: say back what you heard in one short line with say, and confirm before starting any new task; act directly only if it clearly answers your own question. If they ask for a call back, say one line and call_end."));
     }
     arm_deadair(app.clone());
     Ok(out)
 }
 
+/// Remember something the user said until the agent answers (say/converse/call_end), so a hook can keep showing it.
+fn park(app: &App, said: &str) {
+    app.pending.lock().unwrap().push((now_ms(), said.to_string()));
+}
+
+/// The hooks' view: unanswered words with their age, or empty. Hooks run in every agent session, so it names the rule.
+fn pending_text(app: &App) -> String {
+    pending_msg(&app.pending.lock().unwrap(), now_ms())
+}
+
+fn pending_msg(p: &[(u64, String)], now: u64) -> String {
+    if p.is_empty() {
+        return String::new();
+    }
+    let lines: Vec<String> = p.iter().map(|(t, w)| format!("\"{w}\" ({}s ago)", now.saturating_sub(*t) / 1000)).collect();
+    format!("[LIVE CALL] The user is on a phone call and said, unanswered: {}. They are waiting on the line. Answer now with the yap-fc say tool, one short line saying back what you heard; confirm before starting any new task, act directly only if it answers your own question.", lines.join("; "))
+}
+
+async fn pending(State(app): State<Arc<App>>, h: HeaderMap) -> Res {
+    authed(&app, &h)?;
+    app.hook_seen.store(now_ms(), SeqCst);
+    let anc = h.get("x-yapfc-anc").and_then(|v| v.to_str().ok()).unwrap_or("");
+    if !crate::hooks::is_owner(app.owner_pid.load(SeqCst), anc) {
+        return Ok(String::new()); // another agent session's hook: this call is not theirs
+    }
+    // the line is gone (they hung up, or it timed out): nobody is waiting, so a stale hook line must not nag every turn
+    let live = app.call.try_lock().is_ok_and(|c| c.as_ref().is_some_and(|c| !c.is_ended()));
+    if !live {
+        app.pending.lock().unwrap().clear();
+        return Ok(String::new());
+    }
+    Ok(pending_text(&app))
+}
+
 fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Hooks fired within 10 minutes: the user is heard through them, so a lapsed Monitor is not a gate.
+fn hooked(app: &App) -> bool {
+    now_ms().saturating_sub(app.hook_seen.load(SeqCst)) < 600_000
 }
 
 /// How long ago (ms) this session's watcher last polled.
@@ -551,7 +611,7 @@ fn poll_age(app: &App, sess: &str) -> u64 {
 
 /// A marker the MCP wrapper turns into "start the watcher": this session's watcher has not polled for a while.
 fn watch_note(app: &App, sess: &str) -> &'static str {
-    if poll_age(app, sess) > 40_000 { "\n[WATCH NOT RUNNING]" } else { "" }
+    if poll_age(app, sess) > 40_000 && !hooked(app) { "\n[WATCH NOT RUNNING]" } else { "" }
 }
 
 /// Long-poll for a session's `watch` helper: returns what the user says (once they pause) while the agent works.
@@ -596,6 +656,7 @@ async fn heard(State(app): State<Arc<App>>, h: HeaderMap) -> Res {
                         let said = said.trim().to_string();
                         if said.split_whitespace().count() >= 2 && !is_filler_echo(&said) {
                             tracing::info!("watch: the user said {said:?} while the agent worked");
+                            park(&app, &said);
                             return Ok(said);
                         }
                     }
@@ -606,7 +667,7 @@ async fn heard(State(app): State<Arc<App>>, h: HeaderMap) -> Res {
                     let p = m.entry(sess.clone()).or_default();
                     if cur > p.reported {
                         p.reported = cur;
-                        return Ok("[CALL ENDED]".into());
+                        return Ok(ENDED_NOTE.into());
                     }
                 }
             }
@@ -618,6 +679,7 @@ async fn heard(State(app): State<Arc<App>>, h: HeaderMap) -> Res {
 
 async fn run_end(app: &App, text: &str) -> String {
     app.gen.fetch_add(1, SeqCst);
+    app.pending.lock().unwrap().clear();
     let mut slot = app.call.lock().await;
     let Some(mut call) = slot.take() else { return "[NO ACTIVE CALL]".into() };
     if !text.is_empty() && !call.is_ended() {
@@ -655,6 +717,7 @@ pub async fn serve(app: Arc<App>, port: &str) -> Result<()> {
         .route("/converse", post(converse))
         .route("/say", post(say_only))
         .route("/heard", post(heard))
+        .route("/pending", post(pending))
         .route("/policy", post(policy))
         .route("/call_end", post(call_end))
         .route("/update", post(update))
@@ -668,7 +731,7 @@ pub async fn serve(app: Arc<App>, port: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::policy_allows;
+    use super::{pending_msg, policy_allows};
     #[test]
     fn call_policy_filters_by_kind() {
         assert!(policy_allows("balanced", "question") && policy_allows("balanced", "long_task") && !policy_allows("balanced", "update"));
@@ -677,5 +740,18 @@ mod tests {
         assert!(policy_allows("long", "long_task") && !policy_allows("long", "question"));
         assert!(policy_allows("updates", "update") && policy_allows("updates", "long_task") && !policy_allows("updates", "question"));
         assert!(policy_allows("long", "") && policy_allows("questions", "whatever")); // no kind: let it through
+    }
+
+    #[test]
+    fn pending_words_show_until_answered() {
+        assert_eq!(pending_msg(&[], 0), "");
+        let m = pending_msg(&[(1_000, "hello there".into())], 13_000);
+        assert!(m.contains("hello there") && m.contains("12s ago") && m.contains("say"));
+    }
+
+    #[test]
+    fn ended_signal_stays_parseable_and_actionable() {
+        // the watcher and agents match the prefix; the rest must say to call back
+        assert!(super::ENDED.starts_with("[CALL ENDED]") && super::ENDED.contains("call_start"));
     }
 }

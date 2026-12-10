@@ -309,6 +309,18 @@ fn claude_connected() -> bool {
         .is_some_and(|v| v["mcpServers"]["yap-fc"].is_object())
 }
 
+/// Puts yap-fc's two Claude Code hooks in ~/.claude/settings.json (or repoints them after an update moved the exe).
+/// Only runs while yap-fc is connected; a settings file it cannot parse is left alone and logged.
+fn sync_hooks(mcp: &std::path::Path) {
+    let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) else { return };
+    let path = PathBuf::from(home).join(".claude").join("settings.json");
+    let exe = mcp.to_string_lossy().trim_start_matches(r"\\?\").to_string();
+    match yapfc_engine::hooks::install(&path, &exe) {
+        Ok(()) => tracing::info!("claude hooks in place: {}", path.display()),
+        Err(e) => tracing::warn!("claude hooks not installed: {e}"),
+    }
+}
+
 /// Remembers a found update for the window, the tray and the MCP.
 fn set_update(sh: &Shared, v: Option<String>) {
     *sh.update.lock().unwrap() = v.clone();
@@ -495,7 +507,10 @@ async fn connect_claude(handle: AppHandle) -> Result<String, String> {
         };
         let _ = run(&["mcp", "remove", "yap-fc", "--scope", "user"]);
         match run(&["mcp", "add", "yap-fc", "--scope", "user", "--", &mcp]) {
-            Ok(o) if o.status.success() => Ok("Connected. Start a new Claude Code session to use it.".to_string()),
+            Ok(o) if o.status.success() => {
+                sync_hooks(std::path::Path::new(&mcp));
+                Ok("Connected. Start a new Claude Code session to use it.".to_string())
+            }
             Ok(o) if o.status.code() == Some(127) => Err("Claude Code isn't installed or isn't on your PATH.".to_string()),
             Ok(o) => Err(format!("Claude Code said: {}", String::from_utf8_lossy(&o.stderr).trim())),
             Err(_) => Err("Claude Code isn't installed or isn't on your PATH.".to_string()),
@@ -549,6 +564,11 @@ fn main() {
         .invoke_handler(tauri::generate_handler![get_settings, save_settings, test_call, toggle_calls, pick_folder, connect_claude, check_update, install_update, preview_voice, verify_account, enroll_voice, forget_voice])
         .setup(move |app| {
             // first launch: show the window (there is nothing to run yet) and turn start-on-login on
+            if claude_connected() {
+                if let Some(mcp) = mcp_path(app.handle()) {
+                    sync_hooks(&mcp); // every start: an update may have moved the exe
+                }
+            }
             let show = !hidden || first_run;
             let w = WebviewWindowBuilder::from_config(app.handle(), &app.config().app.windows[0])?.visible(show).build()?;
             if first_run {

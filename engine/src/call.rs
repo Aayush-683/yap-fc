@@ -48,6 +48,7 @@ fn unfinished(text: &str) -> bool {
     !ended && DANGLING.contains(&last.to_lowercase().as_str())
 }
 
+const PICKUP_GRACE: Duration = Duration::from_millis(1500); // after the phone answers, before our first word
 const BARGE_WINDOWS: u32 = 12; // 12 x 32 ms of speech over our own voice = barge-in
 const BARGE_HIST: usize = 20; // keep ~640 ms so the start of their sentence is not lost
 const BARGE_MIN_RMS: f32 = 0.008;
@@ -393,8 +394,12 @@ impl Call {
             }
         });
 
-        let call = Call { pc, dialog, token, out, muted, ended, voice, inbound, wire, via, udp_fallback: false, local_ip: local_ip.to_string(), speech, interrupted: false, spoke_in_gap: false, unfinished: false, carry: Vec::new(), watch_buf: Vec::new(), watch_since: 0, _timers: crate::perf::fast_timers() };
-        tokio::time::sleep(Duration::from_millis(400)).await; // let the audio path settle
+        let mut call = Call { pc, dialog, token, out, muted, ended, voice, inbound, wire, via, udp_fallback: false, local_ip: local_ip.to_string(), speech, interrupted: false, spoke_in_gap: false, unfinished: false, carry: Vec::new(), watch_buf: Vec::new(), watch_since: 0, _timers: crate::perf::fast_timers() };
+        // pickup grace: the user is still putting the phone to their ear, so what the mic hears now (rustling,
+        // "hello?") is not for us. Speak and listen only after it, and throw it away so it cannot barge in.
+        tokio::time::sleep(PICKUP_GRACE).await;
+        while call.inbound.try_recv().is_ok() {}
+        call.voice.store(0, SeqCst);
         Ok(call)
     }
 
