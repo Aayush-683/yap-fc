@@ -308,10 +308,14 @@
     </label>
   </section>
   <section>
-    <h2>General</h2>
+    <h2>Optional</h2>
     <label class="toggle">
       <span class="txt"><b>Start when I log in</b><small>Runs quietly in the tray so Claude can always reach you.</small></span>
       <input type="checkbox" id="autostart"><span class="track"></span>
+    </label>
+    <label class="toggle">
+      <span class="txt"><b>Count this install to flex on my website</b><small>Adds you to the user and call counts on aayushgoel.dev. Anonymous: never your name, number or conversations.</small></span>
+      <input type="checkbox" id="count_me"><span class="track"></span>
     </label>
   </section>
   </div>
@@ -433,7 +437,7 @@ const invoke = window.__TAURI__ ? window.__TAURI__.core.invoke : async (c) => ({
 }[c] ?? null);
 const $ = (id) => document.getElementById(id);
 const textIds = ["user", "domain", "callee", "display_name", "models_dir", "pronunciations"];
-const boolIds = ["wide", "barge_in", "soft", "autostart", "only_my_voice"];
+const boolIds = ["wide", "barge_in", "soft", "autostart", "only_my_voice", "count_me"];
 let loaded = false, routed = false, hasPw = false, calling = false;
 let voices = [], playing = 0, waiting = 0;
 

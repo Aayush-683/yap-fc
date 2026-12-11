@@ -34,6 +34,7 @@ pub struct App {
     pub update: std::sync::RwLock<Option<String>>, // version waiting to install, set by the tray app
     pub installer: std::sync::RwLock<Option<Arc<dyn Fn() + Send + Sync>>>, // starts that install
     pub notifier: std::sync::RwLock<Option<Arc<dyn Fn(&str, &str) + Send + Sync>>>, // desktop toast (title, body), set by the tray app
+    pub on_call: std::sync::RwLock<Option<Arc<dyn Fn() + Send + Sync>>>, // fired when a call is answered, set by the tray app
     fillers: [std::sync::OnceLock<Vec<Line>>; 3], // rendered in the background at start-up, instant tier first
     acked: AtomicBool,                             // the last turn got an instant ack
     last_loss: std::sync::Mutex<Option<(String, f32)>>, // (local address, % packets lost) of the last call
@@ -56,7 +57,7 @@ impl App {
     }
 
     pub fn new(cfg: SipConfig, speech: Arc<Speech>, token: String) -> Arc<Self> {
-        let app = Arc::new(Self { cfg: std::sync::RwLock::new(cfg), speech, token, call: Mutex::new(None), gen: AtomicU64::new(0), polls: Default::default(), owner: Default::default(), cur_call: AtomicU64::new(0), timed_out: AtomicBool::new(false), paused: AtomicBool::new(false), policy: std::sync::RwLock::new("balanced".into()), wire: Default::default(), update: Default::default(), installer: Default::default(), notifier: Default::default(), fillers: Default::default(), acked: AtomicBool::new(false), last_loss: Default::default(), pending: Default::default(), hook_seen: AtomicU64::new(0), owner_pid: Default::default() });
+        let app = Arc::new(Self { cfg: std::sync::RwLock::new(cfg), speech, token, call: Mutex::new(None), gen: AtomicU64::new(0), polls: Default::default(), owner: Default::default(), cur_call: AtomicU64::new(0), timed_out: AtomicBool::new(false), paused: AtomicBool::new(false), policy: std::sync::RwLock::new("balanced".into()), wire: Default::default(), update: Default::default(), installer: Default::default(), notifier: Default::default(), on_call: Default::default(), fillers: Default::default(), acked: AtomicBool::new(false), last_loss: Default::default(), pending: Default::default(), hook_seen: AtomicU64::new(0), owner_pid: Default::default() });
         let a = app.clone();
         std::thread::spawn(move || {
             render_fillers(&a);
@@ -380,6 +381,9 @@ async fn run_start(app: &Arc<App>, text: &str) -> String {
     };
     *app.wire.write().unwrap() = Some(call.wire);
     app.cur_call.fetch_add(1, SeqCst);
+    if let Some(f) = app.on_call.read().unwrap().as_ref() {
+        f();
+    }
     app.timed_out.store(false, SeqCst);
     if let Ok(Some(r)) = pre.await {
         call.set_pre(text, r);

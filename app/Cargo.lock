@@ -7158,9 +7158,11 @@ name = "yap-fc"
 version = "1.0.0"
 dependencies = [
  "anyhow",
+ "hmac 0.12.1",
  "keyring",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",

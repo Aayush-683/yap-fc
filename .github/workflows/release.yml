@@ -64,6 +64,7 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+          YAPFC_PING_KEY: ${{ secrets.YAPFC_PING_KEY }}
         run: cargo tauri build --config tauri.ci.conf.json
 
       - uses: actions/upload-artifact@v4

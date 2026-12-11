@@ -50,6 +50,7 @@ struct Settings {
     pronunciations: String,
     call_policy: String, // balanced | all | questions | long | updates
     only_my_voice: bool, // ignore other people's voices once the user has enrolled theirs
+    count_me: bool,      // anonymous install + call counter on the author's site
 }
 
 impl Default for Settings {
@@ -68,6 +69,7 @@ impl Default for Settings {
             pronunciations: String::new(),
             call_policy: "balanced".into(),
             only_my_voice: true,
+            count_me: true,
         }
     }
 }
@@ -125,6 +127,41 @@ fn load_voiceprint() -> Option<Vec<f32>> {
 
 fn load_settings() -> Settings {
     std::fs::read_to_string(settings_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+/// Random per-install id: tied to no account, number or name.
+fn install_id() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let f = data_dir().join("install_id");
+    if let Ok(t) = std::fs::read_to_string(&f) {
+        return t.trim().to_string();
+    }
+    let r = || std::collections::hash_map::RandomState::new().build_hasher().finish();
+    let id = format!("{:016x}{:016x}", r(), r());
+    let _ = std::fs::write(&f, &id);
+    id
+}
+
+/// Tells the author's counter this install is alive, plus how many new calls it made. Fire and forget.
+fn ping(s: &Settings, version: String, calls: u32) {
+    // the key is baked in by the release build; a build from source has none and stays uncounted
+    let Some(key) = option_env!("YAPFC_PING_KEY") else { return };
+    if !s.count_me || std::env::var("YAPFC_COUNT").as_deref() == Ok("0") {
+        return;
+    }
+    let body = serde_json::json!({ "id": install_id(), "v": version, "os": std::env::consts::OS, "calls": calls }).to_string();
+    let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let mut mac = <hmac::Hmac<sha2::Sha256> as hmac::Mac>::new_from_slice(key.as_bytes()).unwrap();
+    hmac::Mac::update(&mut mac, format!("{ts}.{body}").as_bytes());
+    let sig: String = hmac::Mac::finalize(mac).into_bytes().iter().map(|b| format!("{b:02x}")).collect();
+    std::thread::spawn(move || {
+        let _ = ureq::post("https://api.aayushgoel.dev/yapfc/ping")
+            .set("content-type", "application/json")
+            .set("x-yapfc-ts", &ts.to_string())
+            .set("x-yapfc-sig", &sig)
+            .timeout(std::time::Duration::from_secs(10))
+            .send_string(&body);
+    });
 }
 
 static PASSWORD: Mutex<Option<String>> = Mutex::new(None);
@@ -280,6 +317,12 @@ fn start_engine(handle: AppHandle) {
                 let _ = h.notification().builder().title(title).body(body).show();
             }
         }));
+        let h = handle.clone();
+        *app.on_call.write().unwrap() = Some(Arc::new(move || {
+            let s = h.state::<Shared>().settings.lock().unwrap().clone();
+            ping(&s, h.package_info().version.to_string(), 1);
+        }));
+        ping(&s, handle.package_info().version.to_string(), 0);
         apply(&sh, &s);
         set_status(&sh, "Ready. Claude can call you.");
         // once: a hidden tray app has no other way to ask the user for their voice

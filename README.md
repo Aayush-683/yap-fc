@@ -163,7 +163,6 @@ Environment knobs: `YAPFC_MODELS` (models folder), `YAPFC_NOTIFY=0` (turn off de
 - [ ] **Incoming calls:** ring Claude from your phone to hand it a task or ask a question.
   > Needs a second SIP account, an allow-list so only you can ring it, and a headless Claude session started on answer
   >
-- [ ] Intel macOS build
 
 ## License
 
