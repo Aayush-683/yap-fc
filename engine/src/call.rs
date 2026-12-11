@@ -52,6 +52,7 @@ const PICKUP_GRACE: Duration = Duration::from_millis(1500); // after the phone a
 const BARGE_WINDOWS: u32 = 12; // 12 x 32 ms of speech over our own voice = barge-in
 const BARGE_HIST: usize = 20; // keep ~640 ms so the start of their sentence is not lost
 const BARGE_MIN_RMS: f32 = 0.008;
+const BARGE_GRACE: Duration = Duration::from_millis(1000); // the first second of every line of ours cannot be barged into
 
 /// Detects the user talking while we are speaking.
 struct Barge {
@@ -436,6 +437,19 @@ impl Call {
         false
     }
 
+    /// `poll_barge`, except that during the grace window the mic is just drained (like the pickup grace):
+    /// a cough, rustle or "uh-huh" right as Claude starts talking must not cut the line off.
+    fn poll_barge_after(&mut self, b: &mut Barge, grace_until: Instant) -> bool {
+        if Instant::now() < grace_until {
+            while self.inbound.try_recv().is_ok() {}
+            b.buf.clear();
+            b.hist.clear();
+            b.run = 0;
+            return false;
+        }
+        self.poll_barge(b)
+    }
+
     /// Audio that arrived while nobody was listening (the agent was thinking between turns).
     /// If it holds speech it is kept for the next `listen` instead of being thrown away.
     pub fn stash_gap(&mut self) -> Result<()> {
@@ -516,6 +530,7 @@ impl Call {
         self.interrupted = false;
         self.stash_gap()?;
         let t0 = Instant::now();
+        let mut grace_until = t0 + BARGE_GRACE;
         // synthesize sentence by sentence: the first one starts playing while the rest renders, but
         // only once the audio in hand outlasts what is left to render (a slow moment on this machine
         // must never leave a gap in the middle of a line)
@@ -550,7 +565,7 @@ impl Call {
                     r = &mut synth => break r??,
                     _ = tokio::time::sleep(Duration::from_millis(20)) => {
                         if let Some(b) = barge.as_mut() {
-                            if self.poll_barge(b) {
+                            if self.poll_barge_after(b, grace_until) {
                                 self.interrupted = true;
                                 break 'sent;
                             }
@@ -578,18 +593,24 @@ impl Call {
             let need = if rtf < 0.7 { 0.0 } else { next_synth.max(rtf * rest_audio - rest_audio) * 1.15 };
             if released || held.len() as f32 * 0.02 >= need {
                 self.out.lock().unwrap().extend(held.drain(..));
+                if !released {
+                    grace_until = Instant::now() + BARGE_GRACE; // the clock starts when the first words actually play
+                }
                 released = true;
             } else {
                 info!("holding playback: {:.1}s in hand, about {:.1}s still to render", held.len() as f32 * 0.02, need);
             }
         }
         if !self.interrupted && !self.is_ended() {
+            if !released && !held.is_empty() {
+                grace_until = Instant::now() + BARGE_GRACE;
+            }
             self.out.lock().unwrap().extend(held.drain(..)); // whatever is left
         }
         while !self.interrupted && !self.out.lock().unwrap().is_empty() && !self.is_ended() {
             tokio::time::sleep(Duration::from_millis(20)).await;
             if let Some(b) = barge.as_mut() {
-                self.interrupted = self.poll_barge(b);
+                self.interrupted = self.poll_barge_after(b, grace_until);
             }
         }
         if self.interrupted {

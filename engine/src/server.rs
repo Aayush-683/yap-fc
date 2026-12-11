@@ -86,7 +86,7 @@ impl App {
     /// The app's "test call": speak, hear one reply, say goodbye and hang up.
     pub async fn test_call(self: &Arc<Self>, text: &str) -> String {
         let heard = run_start(self, text).await;
-        run_end(self, "Great, the test worked. Talk to you later!").await;
+        let _ = run_end(self, "Great, the test worked. Talk to you later!", false).await;
         heard
     }
 }
@@ -677,17 +677,35 @@ async fn heard(State(app): State<Arc<App>>, h: HeaderMap) -> Res {
     Ok(String::new())
 }
 
-async fn run_end(app: &App, text: &str) -> String {
+/// Speaks the closing line and hangs up. If the user talks over the goodbye they are not done: the call stays
+/// up and what they said goes back to the agent (second value true). `agent` is false for the app's own test call.
+async fn run_end(app: &App, text: &str, agent: bool) -> (String, bool) {
     app.gen.fetch_add(1, SeqCst);
     app.pending.lock().unwrap().clear();
     let mut slot = app.call.lock().await;
-    let Some(mut call) = slot.take() else { return "[NO ACTIVE CALL]".into() };
+    let Some(mut call) = slot.take() else { return ("[NO ACTIVE CALL]".into(), false) };
     if !text.is_empty() && !call.is_ended() {
         let _ = call.say(text).await;
+        if agent && call.interrupted && !call.is_ended() {
+            let heard = call.listen().await;
+            call.mark_handled();
+            let said = match heard {
+                Ok(Some(u)) => format!("User replied: \"{}\"", u.replace('"', "")),
+                Ok(None) => "No clear words were caught, maybe background noise: check in naturally on whether they need anything.".into(),
+                Err(e) => format!("[ERROR] {e}"),
+            };
+            let kept = !call.is_ended();
+            if kept {
+                *slot = Some(call);
+                return (format!("[CALL NOT ENDED] the user talked over your goodbye, so the line is still open. {said} Reply to them with say or converse; call_end again only once they are done."), true);
+            }
+            record_loss(app, call.local_ip.clone(), call.hangup().await);
+            return (ENDED.into(), false);
+        }
     }
     let ip = call.local_ip.clone();
     record_loss(app, ip, call.hangup().await);
-    "call ended".into()
+    ("call ended".into(), false)
 }
 
 async fn call_end(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>) -> Res {
@@ -695,7 +713,12 @@ async fn call_end(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>)
     if let Some(busy) = foreign(&app, &session(&h)) {
         return Ok(busy);
     }
-    let out = run_end(&app, &r.text).await;
+    let (mut out, kept) = run_end(&app, &r.text, true).await;
+    if kept {
+        out.push_str(watch_note(&app, &session(&h)));
+        arm_filler(app.clone());
+        arm_deadair(app.clone());
+    }
     Ok(format!("{out}{}", update_note(&app)))
 }
 

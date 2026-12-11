@@ -20,7 +20,7 @@ A real two-way voice call when it needs a decision, or when a long task is done 
 
 <br>
 
-[Watch Intro Video](https://github.com/user-attachments/assets/5a71b695-90c1-4a53-ba9b-99daf8d161fd)
+[Watch Intro Video](https://github.com/user-attachments/assets/460968dd-018b-4c70-84ae-5eba30eaa9d7)
 
 <br>
 
