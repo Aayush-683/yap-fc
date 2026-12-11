@@ -55,10 +55,12 @@ yap-fc is a small tray app plus an MCP server, written in Rust. Claude rings you
 ## Why it feels like a call, not a bot
 
 - **It waits for you to finish.** Patience grows the longer you've been talking, so a pause to think doesn't cut you off.
-- **Talk over it and it stops.** Barge-in works like a person being interrupted.
+- **Talk over it and it stops.** Barge-in works like a person being interrupted, and the call stays open, even if you cut in on Claude's goodbye. Every line Claude speaks has a 1-second mic mute at the start, so a cough or an echo can't cut it off by accident.
+- **Quick to answer.** The opening line is rendered while your phone rings, so the voice starts the moment you pick up.
 - **Only your voice counts.** Enroll once (Claude rings you and you talk for ten seconds) and yap-fc ignores colleagues and passers-by, so a noisy office doesn't derail the call. The app asks the first time it starts; turn it off any time in Settings.
 - **Claude hears you while it works.** Say "call me back when it's done" during a long job and Claude gets it right away, through a small background watcher it must start before the call rings (the call is refused until it runs). Only one session can hold the line; others are told to text instead. If Claude goes quiet on a live call, the line gets a "still here" and after 4 minutes it hangs up with a call-back promise. Nothing you say is lost either way.
 - **You choose how often Claude calls.** Balanced (default), everything, only questions, only long tasks, or status updates only. Claude labels each call (`kind`: question, long_task or update) and a call of a kind you turned off is refused, so the setting applies to open sessions too.
+- **Desktop notifications.** A toast on Windows, macOS and Linux when you miss a call (with what Claude wanted to say), when the line drops mid-call, and when an update is waiting. Add yap-fc to your Do Not Disturb priority list so a missed call still gets through. `YAPFC_NOTIFY=0` turns them off.
 - **No dead air.** While Claude digs into something, a short "one sec" keeps the line alive.
 - **HD voice.** Calls run at 16 kHz over G.722 when your SIP app supports it, so the voice sounds like a call from this decade.
 - **12 voices**, with a live preview, plus your own pronunciation list for tricky words (`kubectl = cube control`).
@@ -135,7 +137,7 @@ cd app && cargo build --release
 
 To build installers: `cargo install tauri-cli --version "^2"`, copy `engine/target/release/mcp[.exe]` to `app/mcp/yap-fc-mcp[.exe]`, then `cd app && cargo tauri build --config tauri.ci.conf.json`. The [release workflow](.github/workflows/release.yml) does exactly this on every `v*` tag.
 
-Environment knobs: `YAPFC_MODELS` (models folder), `YAPFC_FILLER=0` (turn off the automatic "one sec" fillers), `YAPFC_PAUSE` (length of the pause at commas and full stops, default `0.7`).
+Environment knobs: `YAPFC_MODELS` (models folder), `YAPFC_NOTIFY=0` (turn off desktop notifications), `YAPFC_FILLER=0` (turn off the automatic "one sec" fillers), `YAPFC_PAUSE` (length of the pause at commas and full stops, default `0.7`).
 
 ## Roadmap
 
@@ -151,6 +153,10 @@ Environment knobs: `YAPFC_MODELS` (models folder), `YAPFC_FILLER=0` (turn off th
 - [X] Claude hears you while it works (background watcher), and call-back requests are honoured
 - [X] Only-my-voice: enroll once and background voices are ignored
 - [X] macOS build is ad-hoc signed, and Connect finds `claude` on macOS and Linux
+- [X] Barge-in keeps the call alive, with a 1s mic mute on every line Claude speaks
+- [X] Opening line pre-rendered while the phone rings
+- [X] Desktop notifications for missed calls, dropped calls and updates
+- [X] The window stays open after an in-app update
 
 **Next**
 
