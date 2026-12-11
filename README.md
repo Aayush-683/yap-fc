@@ -96,8 +96,7 @@ Most ways of getting an agent to call you put a cloud voice AI, a relay server a
 
 **Want Claude to call more often?** Add this to `~/.claude/CLAUDE.md`: "If the yap-fc tools are available, phone me when a task finishes or when you need a decision, and start the watch monitor the call result tells you about."
 
-**Nothing rings?** Check that Linphone is signed in with the same account, that its notifications are allowed, and that yap-fc's status says "Ready. Claude can call you." On macOS, if the app says "damaged", see the note under the table.
-
+**Nothing rings?** Check that Linphone is signed in with the same account, that its notifications are allowed, and that yap-fc's status says "Ready. Claude can call you."
 **HD voice (optional):** for clearer 16 kHz sound, turn on G.722 in your SIP app (Linphone: Settings > Calls > Audio codecs). yap-fc offers it first and falls back to normal phone quality if it isn't on. Switch it off in yap-fc's Settings.
 
 After the first launch yap-fc lives in your tray and starts on login.
@@ -108,7 +107,7 @@ After the first launch yap-fc lives in your tray and starts on login.
 | macOS (Apple Silicon) | `.dmg`                             |
 | Linux                 | `.AppImage` or `.deb`            |
 
-**macOS says "damaged"?** The app isn't notarized yet. After dragging it to Applications, run `xattr -cr /Applications/yap-fc.app` in Terminal, then open it (or right-click > Open).
+**macOS asks for your password?** Enter it and click **Always Allow**, otherwise it asks again on every launch. Expect the prompt once after each update too, since the app isn't signed with a Developer ID yet.
 
 Also listed on [Glama](https://glama.ai/mcp/servers/Aayush-683/yap-fc) (browse the tools, quality score, try it in MCP Inspector) and the [official MCP registry](https://registry.modelcontextprotocol.io/v0/servers?search=yap-fc).
 
@@ -164,7 +163,6 @@ Environment knobs: `YAPFC_MODELS` (models folder), `YAPFC_NOTIFY=0` (turn off de
 - [ ] **Incoming calls:** ring Claude from your phone to hand it a task or ask a question.
   > Needs a second SIP account, an allow-list so only you can ring it, and a headless Claude session started on answer
   >
-- [ ] macOS and Linux live testing (in progress)
 - [ ] Intel macOS build
 
 ## License
