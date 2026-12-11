@@ -438,12 +438,12 @@ let loaded = false, routed = false, hasPw = false, calling = false;
 let voices = [], playing = 0, waiting = 0;
 
 let fade = 0;
-function say(text, kind) {
+function say(text, kind, ms) {
   clearTimeout(fade);
   if (text) $("msgtext").textContent = text; // keep the old text while it slides out
   $("msg").dataset.kind = text ? kind || "" : $("msg").dataset.kind;
   $("msg").classList.toggle("show", !!text);
-  if (kind === "ok") fade = setTimeout(() => say(""), 4500);
+  if (kind === "ok" || ms) fade = setTimeout(() => say(""), ms || 4500);
 }
 
 function go(screen, editing) {
@@ -646,7 +646,7 @@ $("pron-rows").onclick = async (e) => {
   pronBtn = null;
   if (wasMine) return; // second tap stops it
   const r = pron[i];
-  if (!r.w || !r.s) { say("Fill in both boxes first.", "wait"); return; }
+  if (!r.w || !r.s) { say("Fill in both boxes first.", "bad", 3500); return; }
   pronBtn = b;
   b.classList.add("on");
   try {

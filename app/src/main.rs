@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering::SeqCst;
 use std::sync::{Arc, Mutex};
+use tauri_plugin_notification::NotificationExt;
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -273,6 +274,12 @@ fn start_engine(handle: AppHandle) {
                 tracing::info!("install from MCP: {r:?}");
             });
         }));
+        let h = handle.clone();
+        *app.notifier.write().unwrap() = Some(Arc::new(move |title: &str, body: &str| {
+            if std::env::var("YAPFC_NOTIFY").as_deref() != Ok("0") {
+                let _ = h.notification().builder().title(title).body(body).show();
+            }
+        }));
         apply(&sh, &s);
         set_status(&sh, "Ready. Claude can call you.");
         // once: a hidden tray app has no other way to ask the user for their voice
@@ -336,6 +343,13 @@ async fn check_for_update(handle: &AppHandle) -> Result<Option<String>, String> 
     let found = handle.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
     let v = found.map(|u| u.version);
     set_update(&handle.state::<Shared>(), v.clone());
+    // one toast per version per launch: a hidden tray app has no other way to say an update is waiting
+    if let Some(ver) = &v {
+        static TOASTED: Mutex<String> = Mutex::new(String::new());
+        if std::mem::replace(&mut *TOASTED.lock().unwrap(), ver.clone()) != *ver && std::env::var("YAPFC_NOTIFY").as_deref() != Ok("0") {
+            let _ = handle.notification().builder().title("yap-fc update available").body(format!("Version {ver} is ready. Open yap-fc to install it.")).show();
+        }
+    }
     Ok(v)
 }
 
@@ -347,13 +361,23 @@ async fn do_install(handle: AppHandle) -> Result<String, String> {
     if sh.updating.swap(true, SeqCst) {
         return Ok("An update is already installing.".into());
     }
+    // the relaunch reuses this process's args (--hidden when it started with the login), so remember an open
+    // window in a flag file the next start reads. Written first: on Windows the installer ends this process.
+    let was_open = handle.get_webview_window("main").and_then(|w| w.is_visible().ok()).unwrap_or(false);
+    let reopen = data_dir().join("reopen");
     let res: Result<String, String> = async {
         let found = handle.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
         let Some(update) = found else { return Ok("You're on the latest version.".to_string()) };
+        if was_open {
+            let _ = std::fs::write(&reopen, "");
+        }
         update.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
         Ok(format!("Updated to {}. Restarting...", update.version))
     }
     .await;
+    if !res.as_ref().is_ok_and(|m| m.starts_with("Updated")) {
+        let _ = std::fs::remove_file(&reopen);
+    }
     sh.updating.store(false, SeqCst);
     if res.as_ref().is_ok_and(|m| m.starts_with("Updated")) {
         handle.restart();
@@ -554,10 +578,14 @@ fn main() {
     // the login shortcut passes --hidden, so boot starts in the tray
     let hidden = std::env::args().any(|a| a == "--hidden");
     let first_run = !settings_file().exists();
+    let reopen = data_dir().join("reopen"); // left by an update that restarted the app while its window was open
+    let was_open = reopen.exists();
+    let _ = std::fs::remove_file(&reopen);
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show_main(app)))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
         .manage(Shared { settings: Mutex::new(load_settings()), app: Mutex::new(None), status: Mutex::new(String::new()), busy: Default::default(), paused: Default::default(), updating: Default::default(), update: Default::default(), tray: Default::default() })
@@ -569,7 +597,8 @@ fn main() {
                     sync_hooks(&mcp); // every start: an update may have moved the exe
                 }
             }
-            let show = !hidden || first_run;
+            let _ = app.notification().request_permission(); // macOS asks once; a no-op where it is not needed
+            let show = !hidden || first_run || was_open;
             let w = WebviewWindowBuilder::from_config(app.handle(), &app.config().app.windows[0])?.visible(show).build()?;
             if first_run {
                 let _ = app.autolaunch().enable();

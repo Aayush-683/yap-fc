@@ -33,6 +33,7 @@ pub struct App {
     pub wire: std::sync::RwLock<Option<crate::codec::Wire>>, // codec of the latest call
     pub update: std::sync::RwLock<Option<String>>, // version waiting to install, set by the tray app
     pub installer: std::sync::RwLock<Option<Arc<dyn Fn() + Send + Sync>>>, // starts that install
+    pub notifier: std::sync::RwLock<Option<Arc<dyn Fn(&str, &str) + Send + Sync>>>, // desktop toast (title, body), set by the tray app
     fillers: [std::sync::OnceLock<Vec<Line>>; 3], // rendered in the background at start-up, instant tier first
     acked: AtomicBool,                             // the last turn got an instant ack
     last_loss: std::sync::Mutex<Option<(String, f32)>>, // (local address, % packets lost) of the last call
@@ -42,13 +43,20 @@ pub struct App {
 }
 
 impl App {
+    /// A desktop notification, when the tray app has hooked one up.
+    pub fn notify(&self, title: &str, body: &str) {
+        if let Some(f) = self.notifier.read().unwrap().as_ref() {
+            f(title, body);
+        }
+    }
+
     /// True while a call is up (or being set up); the updater waits for it to end.
     pub fn in_call(&self) -> bool {
         self.call.try_lock().map_or(true, |c| c.is_some())
     }
 
     pub fn new(cfg: SipConfig, speech: Arc<Speech>, token: String) -> Arc<Self> {
-        let app = Arc::new(Self { cfg: std::sync::RwLock::new(cfg), speech, token, call: Mutex::new(None), gen: AtomicU64::new(0), polls: Default::default(), owner: Default::default(), cur_call: AtomicU64::new(0), timed_out: AtomicBool::new(false), paused: AtomicBool::new(false), policy: std::sync::RwLock::new("balanced".into()), wire: Default::default(), update: Default::default(), installer: Default::default(), fillers: Default::default(), acked: AtomicBool::new(false), last_loss: Default::default(), pending: Default::default(), hook_seen: AtomicU64::new(0), owner_pid: Default::default() });
+        let app = Arc::new(Self { cfg: std::sync::RwLock::new(cfg), speech, token, call: Mutex::new(None), gen: AtomicU64::new(0), polls: Default::default(), owner: Default::default(), cur_call: AtomicU64::new(0), timed_out: AtomicBool::new(false), paused: AtomicBool::new(false), policy: std::sync::RwLock::new("balanced".into()), wire: Default::default(), update: Default::default(), installer: Default::default(), notifier: Default::default(), fillers: Default::default(), acked: AtomicBool::new(false), last_loss: Default::default(), pending: Default::default(), hook_seen: AtomicU64::new(0), owner_pid: Default::default() });
         let a = app.clone();
         std::thread::spawn(move || {
             render_fillers(&a);
@@ -360,6 +368,10 @@ async fn run_start(app: &Arc<App>, text: &str) -> String {
         Ok(c) => c,
         Err(e) => {
             let m = e.to_string();
+            if m.starts_with("no answer") || m.starts_with("call rejected") {
+                let said: String = text.chars().take(160).collect();
+                app.notify("Missed call from Claude", &said);
+            }
             return match m.strip_prefix("network: ") {
                 Some(why) => format!("[NETWORK PROBLEM] The call could not be made: {why}. Do not retry on this network. In your next chat reply (text only) tell the user their current network is blocking calls and to switch network (or use a phone hotspot) and then ask you to call again."),
                 None => format!("[NO ANSWER] {m}. Do not retry immediately."),
@@ -502,6 +514,7 @@ async fn converse(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>)
     let Some(call) = slot.as_mut() else { return Ok(no_call(&app, "[NO ACTIVE CALL] call call_start first")) };
     let mut out = turn(call, &r.text, true).await;
     if call.is_ended() {
+        app.notify("Call ended", "The line closed mid-call. If Claude was still working, it will call back.");
         let ended = slot.take().unwrap();
         let ip = ended.local_ip.clone();
         record_loss(&app, ip, ended.hangup().await);
@@ -526,6 +539,7 @@ async fn say_only(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>)
     let mut slot = app.call.lock().await;
     let Some(call) = slot.as_mut() else { return Ok(no_call(&app, "[NO ACTIVE CALL]")) };
     if call.is_ended() {
+        app.notify("Call ended", "The line closed mid-call. If Claude was still working, it will call back.");
         slot.take().unwrap().hangup().await;
         return Ok(ENDED.into());
     }
