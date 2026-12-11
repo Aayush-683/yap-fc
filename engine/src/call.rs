@@ -80,6 +80,19 @@ pub struct SipConfig {
     pub wide: bool,
 }
 
+/// A line rendered ahead of time, one slot per sentence: raw samples and their sample rate.
+pub type Rendered = Vec<Option<(Vec<f32>, u32)>>;
+
+/// Renders `text` sentence by sentence (what `say` would do), so a call can speak the moment it is answered.
+pub async fn prerender(speech: Arc<Speech>, text: String) -> Option<Rendered> {
+    tokio::task::spawn_blocking(move || {
+        split_sentences(&text).iter().map(|s| speech.tts.lock().unwrap().speak(s).ok()).collect::<Option<Vec<_>>>().map(|v| v.into_iter().map(Some).collect())
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 pub struct Speech {
     pub stt: Mutex<Stt>,
     pub tts: Mutex<Tts>,
@@ -114,6 +127,8 @@ pub struct Call {
     /// Mic audio taken by `watch` while the agent works, until the user pauses.
     watch_buf: Vec<f32>,
     watch_since: u64, // voice at or before this time was already handed over
+    /// The opening line, already rendered while the phone rang; `say` uses it when the text matches.
+    pre: Option<(String, Rendered)>,
     _timers: crate::perf::FastTimers, // 1 ms timers for the 20 ms audio pacing, released on drop
 }
 
@@ -395,13 +410,17 @@ impl Call {
             }
         });
 
-        let mut call = Call { pc, dialog, token, out, muted, ended, voice, inbound, wire, via, udp_fallback: false, local_ip: local_ip.to_string(), speech, interrupted: false, spoke_in_gap: false, unfinished: false, carry: Vec::new(), watch_buf: Vec::new(), watch_since: 0, _timers: crate::perf::fast_timers() };
+        let mut call = Call { pc, dialog, token, out, muted, ended, voice, inbound, wire, via, udp_fallback: false, local_ip: local_ip.to_string(), speech, interrupted: false, spoke_in_gap: false, unfinished: false, carry: Vec::new(), watch_buf: Vec::new(), watch_since: 0, pre: None, _timers: crate::perf::fast_timers() };
         // pickup grace: the user is still putting the phone to their ear, so what the mic hears now (rustling,
         // "hello?") is not for us. Speak and listen only after it, and throw it away so it cannot barge in.
         tokio::time::sleep(PICKUP_GRACE).await;
         while call.inbound.try_recv().is_ok() {}
         call.voice.store(0, SeqCst);
         Ok(call)
+    }
+
+    pub fn set_pre(&mut self, text: &str, r: Rendered) {
+        self.pre = Some((text.to_string(), r));
     }
 
     pub fn is_ended(&self) -> bool {
@@ -529,6 +548,10 @@ impl Call {
         self.muted.store(barge.is_none(), SeqCst);
         self.interrupted = false;
         self.stash_gap()?;
+        let mut pre: Rendered = match self.pre.take() {
+            Some((t, r)) if t == text => r,
+            _ => Vec::new(),
+        };
         let t0 = Instant::now();
         let mut grace_until = t0 + Duration::from_secs(600); // no barge-in while the line is still rendering; the clock starts when the voice plays
         // synthesize sentence by sentence: the first one starts playing while the rest renders, but
@@ -547,8 +570,12 @@ impl Call {
             let chars = sentence.len();
             let next_chars = lens.get(i + 1).copied().unwrap_or(0);
             let (sp, wire, st) = (self.speech.clone(), self.wire, Instant::now());
+            let ready = pre.get_mut(i).and_then(|o| o.take());
             let mut synth = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
-                let (s, rate) = sp.tts.lock().unwrap().speak(&sentence)?;
+                let (s, rate) = match ready {
+                    Some(r) => r,
+                    None => sp.tts.lock().unwrap().speak(&sentence)?,
+                };
                 if wire == Wire::G722 {
                     return Ok(pcm16_frames(&resample(&s, rate, 16000)));
                 }

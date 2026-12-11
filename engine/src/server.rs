@@ -6,7 +6,7 @@
 //!   GET  /status
 //! Every request needs header `x-yapfc-token`. Replies are plain text:
 //! `User replied: "..."`, `[SILENCE]`, `[NO ANSWER]`, `[CALL ENDED]`.
-use crate::call::{Call, SipConfig, Speech};
+use crate::call::{prerender, Call, SipConfig, Speech};
 use anyhow::Result;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -354,6 +354,8 @@ async fn run_start(app: &Arc<App>, text: &str) -> String {
         old.hangup().await;
     }
     let cfg = app.cfg.read().unwrap().clone();
+    // render the opening line while the phone rings, so it plays the moment they pick up
+    let pre = tokio::spawn(prerender(app.speech.clone(), text.to_string()));
     let mut call = match Call::dial(&cfg, app.speech.clone()).await {
         Ok(c) => c,
         Err(e) => {
@@ -367,6 +369,9 @@ async fn run_start(app: &Arc<App>, text: &str) -> String {
     *app.wire.write().unwrap() = Some(call.wire);
     app.cur_call.fetch_add(1, SeqCst);
     app.timed_out.store(false, SeqCst);
+    if let Ok(Some(r)) = pre.await {
+        call.set_pre(text, r);
+    }
     let mut out = turn(&mut call, text, false).await;
     if call.is_ended() {
         let ip = call.local_ip.clone();
