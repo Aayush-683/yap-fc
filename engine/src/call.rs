@@ -530,7 +530,7 @@ impl Call {
         self.interrupted = false;
         self.stash_gap()?;
         let t0 = Instant::now();
-        let mut grace_until = t0 + BARGE_GRACE;
+        let mut grace_until = t0 + Duration::from_secs(600); // no barge-in while the line is still rendering; the clock starts when the voice plays
         // synthesize sentence by sentence: the first one starts playing while the rest renders, but
         // only once the audio in hand outlasts what is left to render (a slow moment on this machine
         // must never leave a gap in the middle of a line)
