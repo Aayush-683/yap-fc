@@ -88,19 +88,21 @@ pub fn remove(path: &Path) -> Result<()> {
 
 /// The process that started this one (for the MCP wrapper that is the Claude Code session itself).
 pub fn parent_pid() -> u32 {
-    let pid = sysinfo::get_current_pid().ok();
-    let mut sys = sysinfo::System::new();
-    sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
-    pid.and_then(|p| sys.process(p)).and_then(|p| p.parent()).map_or(0, sysinfo::Pid::as_u32)
+    ancestors_of(std::process::id()).first().copied().unwrap_or(0)
 }
 
 /// Every ancestor of this process, nearest first. A hook is started by its Claude Code session, so the
 /// session that owns a call is the one whose process shows up here.
 pub fn ancestors() -> Vec<u32> {
+    ancestors_of(std::process::id())
+}
+
+/// Every ancestor of `pid`, nearest first (empty when the process or its parent is unknown).
+pub fn ancestors_of(pid: u32) -> Vec<u32> {
     let mut sys = sysinfo::System::new();
     sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
     let mut out = Vec::new();
-    let mut cur = sysinfo::get_current_pid().ok();
+    let mut cur = Some(sysinfo::Pid::from_u32(pid));
     while let Some(p) = cur.and_then(|p| sys.process(p)).and_then(|p| p.parent()) {
         if out.contains(&p.as_u32()) || out.len() > 32 {
             break;
@@ -165,6 +167,45 @@ mod tests {
         remove(&f).unwrap();
         assert_eq!(serde_json::from_str::<Value>(&std::fs::read_to_string(&f).unwrap()).unwrap(), json!({"a": 1}));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn sleeper() -> std::process::Child {
+        let mut c = if cfg!(windows) {
+            let mut c = std::process::Command::new("ping");
+            c.args(["-n", "6", "127.0.0.1"]);
+            c
+        } else {
+            let mut c = std::process::Command::new("sleep");
+            c.arg("5");
+            c
+        };
+        c.stdout(std::process::Stdio::null()).spawn().unwrap()
+    }
+
+    #[test]
+    fn a_child_sees_us_as_its_parent() {
+        let mut child = sleeper();
+        let anc = ancestors_of(child.id());
+        let _ = child.kill();
+        assert_eq!(anc.first(), Some(&std::process::id()), "ancestors {anc:?}");
+    }
+
+    #[test]
+    fn our_own_parent_is_found() {
+        let p = parent_pid();
+        assert_ne!(p, 0, "parent lookup returned nothing");
+        assert_ne!(p, std::process::id());
+        assert_eq!(ancestors().first(), Some(&p));
+    }
+
+    #[test]
+    fn ancestors_walk_up_without_loops_and_unknown_pid_is_empty() {
+        let a = ancestors();
+        let mut seen = a.clone();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), a.len());
+        assert!(ancestors_of(u32::MAX - 1).is_empty());
     }
 
     #[test]

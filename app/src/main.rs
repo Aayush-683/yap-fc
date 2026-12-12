@@ -568,34 +568,66 @@ async fn connect_claude(handle: AppHandle) -> Result<String, String> {
     let app_handle = handle.clone();
     let mcp = mcp_path(&handle).ok_or("Could not find the yap-fc MCP file next to the app.")?;
     let mcp = mcp.to_string_lossy().trim_start_matches(r"\\?\").to_string();
-    tauri::async_runtime::spawn_blocking(move || {
-        let run = |args: &[&str]| {
-            if cfg!(windows) {
-                let mut c = std::process::Command::new("cmd");
-                c.args(["/C", "claude"]);
-                #[cfg(windows)]
-                std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
-                return c.args(args).output();
-            }
-            // a GUI app on macOS/Linux has no shell PATH, so ask the user's own shell to find claude
-            let sh = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-            std::process::Command::new(sh).args(["-ilc", "claude \"$@\"", "claude"]).args(args).output()
-        };
-        let _ = run(&["mcp", "remove", "yap-fc", "--scope", "user"]);
-        match run(&["mcp", "add", "yap-fc", "--scope", "user", "--", &mcp]) {
-            Ok(o) if o.status.success() => {
-                sync_hooks(std::path::Path::new(&mcp));
-                Ok("Connected. Start a new Claude Code session to use it.".to_string())
-            }
-            Ok(o) if o.status.code() == Some(127) => Err("Claude Code isn't installed or isn't on your PATH.".to_string()),
-            Ok(o) => Err(format!("Claude Code said: {}", String::from_utf8_lossy(&o.stderr).trim())),
-            Err(_) => Err("Claude Code isn't installed or isn't on your PATH.".to_string()),
+    tauri::async_runtime::spawn_blocking(move || register_mcp(&mcp))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r)
+        .inspect(|_| refresh_tray(&app_handle.state::<Shared>()))
+}
+
+/// `claude mcp remove` + `claude mcp add` for `mcp`, then repoints the hooks at it.
+fn register_mcp(mcp: &str) -> Result<String, String> {
+    let run = |args: &[&str]| {
+        if cfg!(windows) {
+            let mut c = std::process::Command::new("cmd");
+            c.args(["/C", "claude"]);
+            #[cfg(windows)]
+            std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
+            return c.args(args).output();
         }
-    })
-    .await
-    .map_err(|e| e.to_string())
-    .and_then(|r| r)
-    .inspect(|_| refresh_tray(&app_handle.state::<Shared>()))
+        // a GUI app on macOS/Linux has no shell PATH, so ask the user's own shell to find claude
+        let sh = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+        std::process::Command::new(sh).args(["-ilc", "claude \"$@\"", "claude"]).args(args).output()
+    };
+    let _ = run(&["mcp", "remove", "yap-fc", "--scope", "user"]);
+    match run(&["mcp", "add", "yap-fc", "--scope", "user", "--", mcp]) {
+        Ok(o) if o.status.success() => {
+            sync_hooks(std::path::Path::new(mcp));
+            Ok("Connected. Start a new Claude Code session to use it.".to_string())
+        }
+        Ok(o) if o.status.code() == Some(127) => Err("Claude Code isn't installed or isn't on your PATH.".to_string()),
+        Ok(o) => Err(format!("Claude Code said: {}", String::from_utf8_lossy(&o.stderr).trim())),
+        Err(_) => Err("Claude Code isn't installed or isn't on your PATH.".to_string()),
+    }
+}
+
+/// The command Claude Code has registered for yap-fc (user scope), if any.
+fn registered_mcp() -> Option<String> {
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(PathBuf::from(home).join(".claude.json")).ok()?).ok()?;
+    v["mcpServers"]["yap-fc"]["command"].as_str().map(str::to_string)
+}
+
+/// Same file? Slashes and (on Windows) case do not matter.
+fn same_path(a: &str, b: &str) -> bool {
+    let n = |s: &str| s.replace('\\', "/").trim_start_matches("//?/").to_string();
+    if cfg!(windows) { n(a).eq_ignore_ascii_case(&n(b)) } else { n(a) == n(b) }
+}
+
+/// After an update (or a dev build that got registered first) Claude Code may still run another yap-fc-mcp than
+/// the one that ships with this app: re-register so the next session gets the current wrapper.
+fn sync_mcp(mcp: &std::path::Path) {
+    let want = mcp.to_string_lossy().trim_start_matches(r"\\?\").to_string();
+    match registered_mcp() {
+        Some(have) if !same_path(&have, &want) => {
+            tracing::info!("claude runs {have}, this app ships {want}: re-registering");
+            match register_mcp(&want) {
+                Ok(_) => tracing::info!("claude now runs {want}"),
+                Err(e) => tracing::warn!("could not re-register the MCP: {e}"),
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Native folder picker; None when cancelled.
@@ -647,6 +679,7 @@ fn main() {
             if claude_connected() {
                 if let Some(mcp) = mcp_path(app.handle()) {
                     sync_hooks(&mcp); // every start: an update may have moved the exe
+                    std::thread::spawn(move || sync_mcp(&mcp)); // the claude CLI can be slow
                 }
             }
             let _ = app.notification().request_permission(); // macOS asks once; a no-op where it is not needed
@@ -716,4 +749,16 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("failed to run app");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_path;
+
+    #[test]
+    fn same_path_ignores_slashes_and_verbatim_prefix() {
+        assert!(same_path(r"C:\a\b\yap-fc-mcp.exe", "C:/a/b/yap-fc-mcp.exe"));
+        assert!(same_path(r"\\?\C:\a\yap-fc-mcp.exe", r"C:\a\yap-fc-mcp.exe"));
+        assert!(!same_path(r"D:\Coding\yap-fc\engine\target\release\mcp.exe", r"C:\Users\a\yap-fc\mcp\yap-fc-mcp.exe"));
+    }
 }

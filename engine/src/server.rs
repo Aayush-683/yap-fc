@@ -39,7 +39,6 @@ pub struct App {
     acked: AtomicBool,                             // the last turn got an instant ack
     last_loss: std::sync::Mutex<Option<(String, f32)>>, // (local address, % packets lost) of the last call
     owner_pid: std::sync::atomic::AtomicU32, // the agent process behind `owner`: hooks of other sessions stay quiet
-    hook_seen: AtomicU64, // when (ms) a Claude Code hook last asked /pending: hooks hear the user without a Monitor
     pending: std::sync::Mutex<Vec<(u64, String)>>, // what the user said that the agent has not answered yet (ms, words)
 }
 
@@ -57,7 +56,7 @@ impl App {
     }
 
     pub fn new(cfg: SipConfig, speech: Arc<Speech>, token: String) -> Arc<Self> {
-        let app = Arc::new(Self { cfg: std::sync::RwLock::new(cfg), speech, token, call: Mutex::new(None), gen: AtomicU64::new(0), polls: Default::default(), owner: Default::default(), cur_call: AtomicU64::new(0), timed_out: AtomicBool::new(false), paused: AtomicBool::new(false), policy: std::sync::RwLock::new("balanced".into()), wire: Default::default(), update: Default::default(), installer: Default::default(), notifier: Default::default(), on_call: Default::default(), fillers: Default::default(), acked: AtomicBool::new(false), last_loss: Default::default(), pending: Default::default(), hook_seen: AtomicU64::new(0), owner_pid: Default::default() });
+        let app = Arc::new(Self { cfg: std::sync::RwLock::new(cfg), speech, token, call: Mutex::new(None), gen: AtomicU64::new(0), polls: Default::default(), owner: Default::default(), cur_call: AtomicU64::new(0), timed_out: AtomicBool::new(false), paused: AtomicBool::new(false), policy: std::sync::RwLock::new("balanced".into()), wire: Default::default(), update: Default::default(), installer: Default::default(), notifier: Default::default(), on_call: Default::default(), fillers: Default::default(), acked: AtomicBool::new(false), last_loss: Default::default(), pending: Default::default(), owner_pid: Default::default() });
         let a = app.clone();
         std::thread::spawn(move || {
             render_fillers(&a);
@@ -403,8 +402,8 @@ async fn run_start(app: &Arc<App>, text: &str) -> String {
     out
 }
 
-/// Dead air: the agent went quiet on a live call (heads-down in a tool). Every other 30 s the line gets a
-/// "still here"; after 8 rounds (4 min) the daemon says goodbye and hangs up itself, so nobody sits in silence.
+/// Dead air: the agent went quiet on a live call (heads-down in a tool). At 30 s the line gets a
+/// "still here"; at 90 s the daemon says goodbye and hangs up itself, so nobody sits in silence.
 /// Any request (say, converse, call_end) bumps `gen` and cancels it.
 fn arm_deadair(app: Arc<App>) {
     if std::env::var("YAPFC_FILLER").as_deref() == Ok("0") {
@@ -412,7 +411,7 @@ fn arm_deadair(app: Arc<App>) {
     }
     let g = app.gen.load(SeqCst);
     tokio::spawn(async move {
-        for round in 1..=8u32 {
+        for round in 1..=3u32 {
             tokio::time::sleep(Duration::from_secs(30)).await;
             let mut slot = app.call.lock().await;
             if app.gen.load(SeqCst) != g {
@@ -422,9 +421,9 @@ fn arm_deadair(app: Arc<App>) {
             if call.user_talking() {
                 continue;
             }
-            if round == 8 {
+            if round == 3 {
                 let mut call = slot.take().unwrap();
-                let _ = call.say("Sorry, this is taking a while. I'll call you back when it's done.").await;
+                let _ = call.say("This may take some time, I'll call back.").await;
                 app.timed_out.store(true, SeqCst);
                 let ip = call.local_ip.clone();
                 record_loss(&app, ip, call.hangup().await);
@@ -442,7 +441,7 @@ fn arm_deadair(app: Arc<App>) {
 /// The reply when a tool needs a call and none is up.
 fn no_call(app: &App, plain: &str) -> String {
     if app.timed_out.load(SeqCst) {
-        "[CALL ENDED] the daemon hung up after about 4 minutes of dead air from you. Finish the work, then call_start again if the user still needs you.".into()
+        "[CALL ENDED] the daemon hung up after about 90 seconds of dead air from you. Finish the work, then call_start again if the user still needs you.".into()
     } else {
         plain.into()
     }
@@ -490,14 +489,21 @@ async fn call_start(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req
         }
     }
     // the gate: no call rings unless this session's watcher is polling, so the user is always heard
-    if poll_age(&app, &sess) > 10_000 && !hooked(&app) {
+    if poll_age(&app, &sess) > 10_000 {
         return Ok("[WATCH REQUIRED]".into());
     }
     tracing::info!("call_start by session {sess} (agent pid {}): {:?}", header_u32(&h, "x-yapfc-ppid"), r.text);
-    *app.owner.lock().unwrap() = sess;
+    *app.owner.lock().unwrap() = sess.clone();
     app.owner_pid.store(header_u32(&h, "x-yapfc-ppid"), SeqCst);
     let out = run_start(&app, &r.text).await;
-    Ok(format!("{out}{}", update_note(&app)))
+    // an old wrapper sends no pid: hooks of every session would then see this call. Say so instead of failing quietly.
+    let ppid_note = if header_u32(&h, "x-yapfc-ppid") == 0 {
+        tracing::warn!("call_start by session {sess} carried no agent pid: its yap-fc-mcp is an old build");
+        "\n[NOTE] This session's yap-fc-mcp did not report its process id (an old build, or no parent found), so other sessions' hooks may see this call. In your next chat reply (text only) tell the user to restart this Claude Code session after updating yap-fc."
+    } else {
+        ""
+    };
+    Ok(format!("{out}{ppid_note}{}", update_note(&app)))
 }
 
 /// Another session's call is up: converse, say and call_end are not this session's to use (checked before
@@ -604,27 +610,37 @@ fn pending_msg(p: &[(u64, String)], now: u64) -> String {
 
 async fn pending(State(app): State<Arc<App>>, h: HeaderMap) -> Res {
     authed(&app, &h)?;
-    app.hook_seen.store(now_ms(), SeqCst);
     let anc = h.get("x-yapfc-anc").and_then(|v| v.to_str().ok()).unwrap_or("");
     if !crate::hooks::is_owner(app.owner_pid.load(SeqCst), anc) {
         return Ok(String::new()); // another agent session's hook: this call is not theirs
     }
     // the line is gone (they hung up, or it timed out): nobody is waiting, so a stale hook line must not nag every turn
-    let live = app.call.try_lock().is_ok_and(|c| c.as_ref().is_some_and(|c| !c.is_ended()));
+    // listen here too: without a running Monitor nothing else transcribes the user while the agent works
+    let (live, audio) = match app.call.try_lock() {
+        Ok(mut slot) => match slot.as_mut().filter(|c| !c.is_ended()) {
+            Some(call) => (true, call.watch()),
+            None => (false, None),
+        },
+        Err(_) => (true, None), // a turn holds the line: it will hand over what they said itself
+    };
     if !live {
         app.pending.lock().unwrap().clear();
         return Ok(String::new());
+    }
+    if let Some(audio) = audio {
+        let sp = app.speech.clone();
+        let said = tokio::task::spawn_blocking(move || sp.stt.lock().unwrap().transcribe(&audio)).await.unwrap_or_default();
+        let said = said.trim().to_string();
+        if said.split_whitespace().count() >= 2 && !is_filler_echo(&said) {
+            tracing::info!("hook: the user said {said:?} while the agent worked");
+            park(&app, &said);
+        }
     }
     Ok(pending_text(&app))
 }
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
-}
-
-/// Hooks fired within 10 minutes: the user is heard through them, so a lapsed Monitor is not a gate.
-fn hooked(app: &App) -> bool {
-    now_ms().saturating_sub(app.hook_seen.load(SeqCst)) < 600_000
 }
 
 /// How long ago (ms) this session's watcher last polled.
@@ -634,7 +650,7 @@ fn poll_age(app: &App, sess: &str) -> u64 {
 
 /// A marker the MCP wrapper turns into "start the watcher": this session's watcher has not polled for a while.
 fn watch_note(app: &App, sess: &str) -> &'static str {
-    if poll_age(app, sess) > 40_000 && !hooked(app) { "\n[WATCH NOT RUNNING]" } else { "" }
+    if poll_age(app, sess) > 40_000 { "\n[WATCH NOT RUNNING]" } else { "" }
 }
 
 /// Long-poll for a session's `watch` helper: returns what the user says (once they pause) while the agent works.
