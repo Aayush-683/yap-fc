@@ -323,6 +323,15 @@ fn start_engine(handle: AppHandle) {
             ping(&s, h.package_info().version.to_string(), 1);
         }));
         ping(&s, handle.package_info().version.to_string(), 0);
+        let h = handle.clone();
+        // a tray app can run for weeks: a daily heartbeat keeps it in the active count
+        tauri::async_runtime::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(86_400)).await;
+                let s = h.state::<Shared>().settings.lock().unwrap().clone();
+                ping(&s, h.package_info().version.to_string(), 0);
+            }
+        });
         apply(&sh, &s);
         set_status(&sh, "Ready. Claude can call you.");
         // once: a hidden tray app has no other way to ask the user for their voice
