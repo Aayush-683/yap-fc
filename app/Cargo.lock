@@ -7155,7 +7155,7 @@ dependencies = [
 
 [[package]]
 name = "yap-fc"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "anyhow",
  "hmac 0.12.1",
