@@ -34,6 +34,15 @@ fn cosine(a: &[f32], b: &[f32]) -> f32 {
     dot / (n(a) * n(b)).max(1e-9)
 }
 
+/// Far-away voices and room noise sit near rms 0.004; the caller on the phone is ~0.05.
+const MIN_RMS: f32 = 0.012;
+
+fn too_quiet(samples: &[f32]) -> bool {
+    let min = std::env::var("YAPFC_MIN_RMS").ok().and_then(|v| v.parse().ok()).unwrap_or(MIN_RMS);
+    let rms = (samples.iter().map(|v| v * v).sum::<f32>() / samples.len().max(1) as f32).sqrt();
+    rms < min
+}
+
 impl Stt {
     pub fn new(m: &Models) -> Result<Self> {
         let mut c = OfflineRecognizerConfig::default();
@@ -77,6 +86,10 @@ impl Stt {
 
     /// `samples` are mono f32 at 16 kHz. Speech that is not the enrolled voice comes back as "".
     pub fn transcribe(&self, samples: &[f32]) -> String {
+        if too_quiet(samples) {
+            tracing::info!("too quiet to be the caller, dropped (rms {:.4})", (samples.iter().map(|v| v * v).sum::<f32>() / samples.len().max(1) as f32).sqrt());
+            return String::new();
+        }
         // clips under ~1.2 s give unreliable voice prints, so they pass unchecked
         if let (Some(p), true) = (&self.primary, samples.len() >= 19_200) {
             if let Some(e) = self.embed(samples) {
@@ -461,6 +474,13 @@ fn number_words(d: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn far_noise_is_dropped_but_a_normal_voice_is_not() {
+        let tone = |amp: f32| -> Vec<f32> { (0..16_000).map(|i| amp * (i as f32 * 0.3).sin()).collect() };
+        assert!(too_quiet(&tone(0.006))); // rms ~0.004, the "tomorrow" clip
+        assert!(!too_quiet(&tone(0.07))); // rms ~0.05, the caller
+        assert!(too_quiet(&[]));
+    }
     fn known(words: &[&str]) -> Known {
         words.iter().map(|w| w.to_string()).collect()
     }

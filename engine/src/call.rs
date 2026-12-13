@@ -28,7 +28,9 @@ const RATE: u32 = 8000;
 const FRAME: usize = 160; // 20 ms
 const TAIL_MUTE: Duration = Duration::from_millis(300);
 const WAIT_FOR_SPEECH: Duration = Duration::from_secs(12);
-const MAX_LISTEN: Duration = Duration::from_secs(90);
+const MAX_LISTEN: Duration = Duration::from_secs(180);
+/// A long talker is cut at the next pause once this much speech is open; each chunk is transcribed while they keep talking.
+const CHUNK_SAMPLES: usize = 12 * 16_000;
 const MIN_PATIENCE_MS: f32 = 500.0; // quiet after a segment before we take it as their whole turn
 const UNFINISHED_WAIT: Duration = Duration::from_millis(1500); // extra wait when the sentence trails off
 
@@ -681,6 +683,9 @@ impl Call {
         let (mut extra, mut tried, mut early) = (None::<Instant>, false, None::<(String, usize)>);
         let mut pre: Option<(tokio::task::JoinHandle<String>, usize)> = None; // STT started when the segment closed
         let mut pre_done: Option<(String, usize)> = None; // ...and its text once it has finished
+        // chunks of a long turn, already cut at a pause and transcribing in the background
+        let (mut frozen, mut frozen_text) = (Vec::<tokio::task::JoinHandle<String>>::new(), String::new());
+        let mut frozen_len = 0usize; // samples already cut into chunks, so patience counts the whole turn
         'outer: loop {
             if self.is_ended() || start.elapsed() > MAX_LISTEN {
                 break;
@@ -710,7 +715,12 @@ impl Call {
                     quiet_since = Some(Instant::now());
                     let rms = (samples.iter().map(|v| v * v).sum::<f32>() / samples.len().max(1) as f32).sqrt();
                     info!("segment closed: {:.1}s heard so far, rms {:.3}", samples.len() as f32 / 16_000.0, rms);
-                    if !tried {
+                    if samples.len() >= CHUNK_SAMPLES {
+                        frozen_len += samples.len();
+                        let (sp, s) = (self.speech.clone(), std::mem::take(&mut samples));
+                        frozen.push(tokio::task::spawn_blocking(move || sp.stt.lock().unwrap().transcribe(&s)));
+                        (pre, pre_done, early) = (None, None, None);
+                    } else if !tried && pre.as_ref().map_or(true, |(h, _)| h.is_finished()) {
                         // transcribe now, while we wait out the patience: if nothing more arrives the text is ready
                         let (sp, s) = (self.speech.clone(), samples.clone());
                         pre = Some((tokio::task::spawn_blocking(move || sp.stt.lock().unwrap().transcribe(&s)), samples.len()));
@@ -722,7 +732,7 @@ impl Call {
                 }
             }
             if let Some(q) = quiet_since {
-                let secs = samples.len() as f32 / 16_000.0;
+                let secs = (frozen_len + samples.len()) as f32 / 16_000.0;
                 let patience = Duration::from_millis((MIN_PATIENCE_MS + 120.0 * secs).clamp(MIN_PATIENCE_MS, 1400.0) as u64);
                 if pre.as_ref().is_some_and(|(h, _)| h.is_finished()) {
                     let (h, n) = pre.take().unwrap();
@@ -737,14 +747,16 @@ impl Call {
                     if tried {
                         break 'outer;
                     }
-                    let text = match (pre_done.take(), pre.take()) {
+                    let tail = match (pre_done.take(), pre.take()) {
                         (Some((t, n)), _) if n == samples.len() => t,
                         (_, Some((h, n))) if n == samples.len() => h.await?,
+                        _ if samples.is_empty() => String::new(),
                         _ => {
                             let (sp, s) = (self.speech.clone(), samples.clone());
                             tokio::task::spawn_blocking(move || sp.stt.lock().unwrap().transcribe(&s)).await?
                         }
                     };
+                    let text = join_chunks(&mut frozen_text, &mut frozen, &tail).await?;
                     if text.trim().is_empty() {
                         // a cough or hum, not words: forget it, so the wait-for-speech deadline still applies
                         info!("heard {:.1}s of noise, ignoring it", samples.len() as f32 / 16_000.0);
@@ -773,7 +785,7 @@ impl Call {
             vad.pop();
         }
         self.unfinished = false;
-        if samples.is_empty() {
+        if samples.is_empty() && frozen.is_empty() && frozen_text.is_empty() {
             return Ok(None);
         }
         if std::env::var("YAPFC_DUMP").as_deref() == Ok("1") {
@@ -784,7 +796,8 @@ impl Call {
             _ => {
                 let sp = self.speech.clone();
                 let t = Instant::now();
-                let text = tokio::task::spawn_blocking(move || sp.stt.lock().unwrap().transcribe(&samples)).await?;
+                let tail = tokio::task::spawn_blocking(move || sp.stt.lock().unwrap().transcribe(&samples)).await?;
+                let text = join_chunks(&mut frozen_text, &mut frozen, &tail).await?;
                 info!("stt {:?} -> {:?}", t.elapsed(), text);
                 text
             }
@@ -936,6 +949,16 @@ fn split_sentences(text: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::join_chunks;
+    #[tokio::test]
+    async fn chunks_join_in_order_and_blank_ones_vanish() {
+        let job = |t: &'static str| tokio::spawn(async move { t.to_string() });
+        let (mut done, mut jobs) = (String::new(), vec![job("one two."), job("  "), job("three.")]);
+        assert_eq!(join_chunks(&mut done, &mut jobs, " four ").await.unwrap(), "one two. three. four");
+        assert_eq!(join_chunks(&mut done, &mut jobs, "").await.unwrap(), "one two. three.");
+        let (mut d2, mut j2) = (String::new(), vec![]);
+        assert_eq!(join_chunks(&mut d2, &mut j2, "hi").await.unwrap(), "hi");
+    }
     use super::{ends_sentence, hedged, split_sentences, system_roots, unfinished};
     #[test]
     fn system_roots_are_valid_pem() {
@@ -1046,4 +1069,22 @@ pub fn load_speech(models_dir: &str) -> Result<Arc<Speech>> {
     // warm-up: the first inference of each model is several times slower (graph setup)
     let _ = tts.speak("Hello there, this is a warm up sentence.");
     Ok(Arc::new(Speech { stt: Mutex::new(stt), tts: Mutex::new(tts), models }))
+}
+
+/// The text of the chunks cut so far (waiting for any still transcribing) followed by the open tail.
+async fn join_chunks(done: &mut String, jobs: &mut Vec<tokio::task::JoinHandle<String>>, tail: &str) -> Result<String> {
+    for j in jobs.drain(..) {
+        let t = j.await?;
+        if !t.trim().is_empty() {
+            if !done.is_empty() {
+                done.push(' ');
+            }
+            done.push_str(t.trim());
+        }
+    }
+    Ok(match (done.is_empty(), tail.trim().is_empty()) {
+        (_, true) => done.clone(),
+        (true, false) => tail.trim().to_string(),
+        _ => format!("{} {}", done, tail.trim()),
+    })
 }
