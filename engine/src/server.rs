@@ -519,10 +519,10 @@ async fn converse(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>)
         return Ok(busy);
     }
     app.gen.fetch_add(1, SeqCst);
-    app.pending.lock().unwrap().clear(); // converse is the answer
+    let missed = take_pending(&app); // converse answers them, but the agent has not seen them yet
     let mut slot = app.call.lock().await;
     let Some(call) = slot.as_mut() else { return Ok(no_call(&app, "[NO ACTIVE CALL] call call_start first")) };
-    let mut out = turn(call, &r.text, true).await;
+    let mut out = format!("{missed}{}", turn(call, &r.text, true).await);
     if call.is_ended() {
         app.notify("Call ended", "The line closed mid-call. If Claude was still working, it will call back.");
         let ended = slot.take().unwrap();
@@ -578,16 +578,24 @@ async fn say_only(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>)
     if let Err(e) = call.say(&r.text).await {
         return Ok(format!("[ERROR] {e}"));
     }
-    app.pending.lock().unwrap().clear(); // the line is spoken: the user got an answer
+    let missed = take_pending(&app); // the line is spoken, but the agent has not seen these words yet
     call.mark_handled(); // the watcher starts fresh after our own line
     // they may also have cut in during the line itself
     let said = call.gap_words().await.unwrap_or_default();
-    let mut out = format!("[SPOKEN] keep working, then use converse with the answer.{}", watch_note(&app, &sess));
+    let mut out = format!("{missed}[SPOKEN] keep working, then use converse with the answer.{}", watch_note(&app, &sess));
     if let Some(said) = heard(said, call) {
         out.push_str(&format!(" [the user said while you worked: \"{said}\"] They are waiting on the line: say back what you heard in one short line with say, and confirm before starting any new task; act directly only if it clearly answers your own question. If they ask for a call back, say one line and call_end."));
     }
     arm_deadair(app.clone());
     Ok(out)
+}
+
+/// Takes the parked words as a tag for the agent's tool result (empty when none): the watcher's line can reach the agent late.
+fn take_pending(app: &App) -> String {
+    let p = std::mem::take(&mut *app.pending.lock().unwrap());
+    if p.is_empty() { return String::new() }
+    let w: Vec<String> = p.into_iter().map(|(_, w)| w).collect();
+    format!("[the user said while you worked: \"{}\"] ", w.join("; "))
 }
 
 /// Remember something the user said until the agent answers (say/converse/call_end), so a hook can keep showing it.
