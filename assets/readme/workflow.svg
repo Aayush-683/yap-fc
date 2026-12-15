@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="280" viewBox="0 0 1200 280" role="img" aria-labelledby="t d">
+  <title id="t">How yap-fc works</title>
+  <desc id="d">Claude Code talks over MCP to yap-fc-mcp, which talks over localhost to the yap-fc tray app, which rings your phone over SIP. Speech models run in the tray app.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2a1519"/>
+      <stop offset="1" stop-color="#120b10"/>
+    </linearGradient>
+    <linearGradient id="or" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f6a468"/>
+      <stop offset="1" stop-color="#df6a43"/>
+    </linearGradient>
+    <marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="9" markerHeight="9" orient="auto">
+      <path d="M1 1 L9 5 L1 9 z" fill="#f08a52"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="280" rx="26" fill="url(#bg)"/>
+  <rect x="1" y="1" width="1198" height="278" rx="25" fill="none" stroke="#ffffff" stroke-opacity="0.10" stroke-width="2"/>
+
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" text-anchor="middle">
+    <g fill="#ffffff" fill-opacity="0.08" stroke="#ffffff" stroke-opacity="0.16" stroke-width="2">
+      <rect x="55" y="70" width="190" height="140" rx="20"/>
+      <rect x="355" y="70" width="190" height="140" rx="20"/>
+      <rect x="655" y="70" width="190" height="140" rx="20" stroke="#f08a52" stroke-opacity="0.8"/>
+      <rect x="955" y="70" width="190" height="140" rx="20"/>
+    </g>
+    <g font-size="24" font-weight="700" fill="#fbf1ea">
+      <text x="150" y="132">Claude Code</text>
+      <text x="450" y="132">yap-fc-mcp</text>
+      <text x="750" y="132">Tray app</text>
+      <text x="1050" y="132">Your phone</text>
+    </g>
+    <g font-size="18" fill="#d9c7c0">
+      <text x="150" y="164">asks, decides</text>
+      <text x="450" y="164">5 MCP tools</text>
+      <text x="750" y="164">Whisper in</text>
+      <text x="750" y="188">Kokoro out</text>
+      <text x="1050" y="164">Linphone rings,</text>
+      <text x="1050" y="188">even locked</text>
+    </g>
+    <g stroke="#f08a52" stroke-width="3" fill="none">
+      <path d="M247 140 H351" marker-end="url(#ah)"/>
+      <path d="M547 140 H651" marker-end="url(#ah)"/>
+      <path d="M847 140 H951" marker-end="url(#ah)"/>
+    </g>
+    <g font-size="18" font-weight="600" fill="#f6a468" font-family="ui-monospace, Menlo, Consolas, monospace">
+      <text x="299" y="120">MCP</text>
+      <text x="599" y="120">127.0.0.1</text>
+      <text x="899" y="120">SIP</text>
+    </g>
+    <text x="600" y="250" font-size="20" fill="#d9c7c0">All speech runs on your machine. No audio leaves it.</text>
+  </g>
+</svg>

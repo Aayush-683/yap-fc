@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400" viewBox="0 0 1200 400" role="img" aria-labelledby="t d">
+  <title id="t">yap-fc: Claude Code phones you</title>
+  <desc id="d">The yap-fc name and promise on the left. On the right, a phone call card where Claude asks for permission to run a command and the user says yes.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3a1d1a"/>
+      <stop offset="0.55" stop-color="#241320"/>
+      <stop offset="1" stop-color="#120b10"/>
+    </linearGradient>
+    <linearGradient id="or" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f6a468"/>
+      <stop offset="1" stop-color="#df6a43"/>
+    </linearGradient>
+    <clipPath id="clip"><rect width="1200" height="400" rx="26"/></clipPath>
+  </defs>
+
+  <g clip-path="url(#clip)">
+    <rect width="1200" height="400" fill="url(#bg)"/>
+    <!-- ring waves: the phone-ring motif -->
+    <g fill="none" stroke="#f08a52" stroke-width="2">
+      <circle cx="40" cy="360" r="120" opacity="0.30"/>
+      <circle cx="40" cy="360" r="200" opacity="0.20"/>
+      <circle cx="40" cy="360" r="280" opacity="0.13"/>
+      <circle cx="40" cy="360" r="360" opacity="0.08"/>
+      <circle cx="40" cy="360" r="440" opacity="0.05"/>
+    </g>
+  </g>
+  <rect x="1" y="1" width="1198" height="398" rx="25" fill="none" stroke="#ffffff" stroke-opacity="0.10" stroke-width="2"/>
+
+  <g id="title-block" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif">
+    <text x="64" y="76" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="20" letter-spacing="3" fill="#f08a52">CLAUDE CODE  ·  MCP SERVER  ·  RUST</text>
+    <text x="60" y="176" font-size="104" font-weight="800" fill="#fbf1ea" letter-spacing="-3">yap-fc</text>
+    <text x="64" y="240" font-size="42" font-weight="700" fill="url(#or)">Claude Code phones you.</text>
+    <text x="64" y="282" font-size="24" fill="#d9c7c0">A real two-way voice call when it needs a</text>
+    <text x="64" y="314" font-size="24" fill="#d9c7c0">decision, or when a long task is done.</text>
+    <g font-size="20" font-weight="600" fill="#fbf1ea">
+      <rect x="64" y="338" width="138" height="38" rx="19" fill="#ffffff" fill-opacity="0.09"/>
+      <text x="133" y="363" text-anchor="middle">No API key</text>
+      <rect x="214" y="338" width="148" height="38" rx="19" fill="#ffffff" fill-opacity="0.09"/>
+      <text x="288" y="363" text-anchor="middle">100% local</text>
+      <rect x="374" y="338" width="100" height="38" rx="19" fill="#ffffff" fill-opacity="0.09"/>
+      <text x="424" y="363" text-anchor="middle">Free</text>
+    </g>
+  </g>
+
+  <g id="call-card" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif">
+    <rect x="690" y="40" width="450" height="320" rx="24" fill="#120b10" fill-opacity="0.78" stroke="#ffffff" stroke-opacity="0.14" stroke-width="2"/>
+    <circle cx="738" cy="90" r="24" fill="url(#or)"/>
+    <path d="M728 98 q0-14 10-14 q10 0 10 14 M728 98 h20" fill="none" stroke="#2a1410" stroke-width="3" stroke-linecap="round"/>
+    <text x="780" y="86" font-size="24" font-weight="700" fill="#fbf1ea">Claude Code</text>
+    <text x="780" y="112" font-size="18" fill="#7fd6a0">● on the line</text>
+    <text x="1112" y="100" text-anchor="end" font-size="20" font-family="ui-monospace, Menlo, Consolas, monospace" fill="#d9c7c0">00:14</text>
+
+    <rect x="714" y="142" width="352" height="82" rx="18" fill="#ffffff" fill-opacity="0.09"/>
+    <text x="732" y="173" font-size="20" fill="#fbf1ea">I'm stuck on a permission to</text>
+    <text x="732" y="201" font-size="20" fill="#fbf1ea">run the build. Do you approve?</text>
+
+    <rect x="1000" y="244" width="116" height="46" rx="18" fill="url(#or)"/>
+    <text x="1058" y="275" text-anchor="middle" font-size="22" font-weight="700" fill="#2a1410">Yes.</text>
+
+    <rect x="714" y="308" width="270" height="40" rx="18" fill="#ffffff" fill-opacity="0.09"/>
+    <text x="732" y="335" font-size="20" fill="#fbf1ea">Approved. Back to work.</text>
+  </g>
+</svg>

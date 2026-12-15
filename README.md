@@ -1,42 +1,29 @@
-<div align="center">
+<p align="center">
+  <img src="assets/readme/hero.svg" width="100%" alt="yap-fc: Claude Code phones you. A real two-way voice call when it needs a decision.">
+</p>
 
-<img src="docs/logo.png" width="128" alt="yap-fc logo">
+<p align="center">
+  <a href="https://github.com/Aayush-683/yap-fc/releases/latest"><img src="https://img.shields.io/github/v/release/Aayush-683/yap-fc?color=e8894a&label=release" alt="Release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-e8894a" alt="MIT license"></a>
+  <a href="#how-it-works"><img src="https://img.shields.io/badge/built%20with-Rust%20%2B%20Tauri-e8894a" alt="Rust and Tauri"></a>
+  <a href="#install"><img src="https://img.shields.io/badge/Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-e8894a" alt="Platforms"></a>
+  <a href="https://glama.ai/mcp/servers/Aayush-683/yap-fc"><img src="https://glama.ai/mcp/servers/Aayush-683/yap-fc/badges/score.svg" alt="Glama MCP score"></a>
+</p>
 
-# yap-fc
+<p align="center">
+  <a href="https://github.com/Aayush-683/yap-fc/releases/latest"><b>Download</b></a> &nbsp;·&nbsp;
+  <a href="#install">Set up in 5 minutes</a> &nbsp;·&nbsp;
+  <a href="https://aayushgoel.dev/yap-fc">Website</a> &nbsp;·&nbsp;
+  <a href="#how-it-works">How it works</a>
+</p>
 
-**Claude Code phones you.**<br>
-A real two-way voice call when it needs a decision, or when a long task is done and you're away from the keyboard.<br>
-**No API key. No cloud voice. No per-minute bill.** Speech runs on your machine.
+https://github.com/user-attachments/assets/460968dd-018b-4c70-84ae-5eba30eaa9d7
 
-[![Release](https://img.shields.io/github/v/release/Aayush-683/yap-fc?color=e8894a&label=release)](https://github.com/Aayush-683/yap-fc/releases/latest)
-[![License: MIT](https://img.shields.io/badge/license-MIT-e8894a)](LICENSE)
-[![Rust](https://img.shields.io/badge/built%20with-Rust%20%2B%20Tauri-e8894a)](#how-it-works)
-[![Platforms](https://img.shields.io/badge/Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-e8894a)](#install)
-[![No API key](https://img.shields.io/badge/API%20key-none%20needed-e8894a)](#why-yap-fc)
-[![Local speech](https://img.shields.io/badge/speech-100%25%20local-e8894a)](#why-yap-fc)
-[![yap-fc MCP server](https://glama.ai/mcp/servers/Aayush-683/yap-fc/badges/score.svg)](https://glama.ai/mcp/servers/Aayush-683/yap-fc)
-
-[Download](https://github.com/Aayush-683/yap-fc/releases/latest) &nbsp;·&nbsp; [Website](https://aayushgoel.dev/yap-fc) &nbsp;·&nbsp; [How it works](#how-it-works)
-
-<br>
-
-[Watch Intro Video](https://github.com/user-attachments/assets/460968dd-018b-4c70-84ae-5eba30eaa9d7)
-
-<br>
-
-<details>
-<summary><b>Screenshots</b></summary>
-<br>
-<div align="center">
-  <img src="docs/app.png" width="300" align="top" alt="Main app">
-  &nbsp;&nbsp; &nbsp;&nbsp;
-  <img src="docs/settings.png" width="300" align="top" alt="Settings">
-</div>
-</details>
-
-</div>
-
-<br>
+<p align="center">
+  <img src="docs/app.png" width="300" align="top" alt="yap-fc main screen">
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <img src="docs/settings.png" width="300" align="top" alt="yap-fc settings">
+</p>
 
 Yet Another Phone-bridge For Claude. Agents that run for ten minutes or an hour stop to ask a question, and you're not looking at the screen. A notification is easy to miss. A phone call isn't.
 
@@ -55,13 +42,13 @@ yap-fc is a small tray app plus an MCP server, written in Rust. Claude rings you
 ## Why it feels like a call, not a bot
 
 - **It waits for you to finish.** Patience grows the longer you've been talking, so a pause to think doesn't cut you off.
-- **Talk over it and it stops.** Barge-in works like a person being interrupted, and the call stays open, even if you cut in on Claude's goodbye. Every line Claude speaks has a 1-second mic mute at the start, so a cough or an echo can't cut it off by accident.
+- **Talk over it and it stops.** Barge-in works like a person being interrupted, and the call stays open. A 1-second mic mute at the start of each line stops a cough or an echo cutting it off.
 - **Quick to answer.** The opening line is rendered while your phone rings, so the voice starts the moment you pick up.
 - **Only your voice counts.** Enroll once (Claude rings you and you talk for ten seconds) and yap-fc ignores colleagues and passers-by, so a noisy office doesn't derail the call. The app asks the first time it starts; turn it off any time in Settings.
-- **Claude hears you while it works.** Say "call me back when it's done" during a long job and Claude gets it right away, through a small background watcher it must start before the call rings (the call is refused until it runs). Only one session can hold the line; others are told to text instead. If Claude goes quiet on a live call, the line gets a "still here" and after 90 seconds it hangs up with a call-back promise. Nothing you say is lost either way.
-- **You choose how often Claude calls.** Balanced (default), everything, only questions, only long tasks, or status updates only. Claude labels each call (`kind`: question, long_task or update) and a call of a kind you turned off is refused, so the setting applies to open sessions too.
-- **Approve permissions by phone.** In Claude Code's manual (ask-first) mode, when a session is stuck on an approval prompt yap-fc rings you with a plain-spoken line ("I'm stuck waiting on your permission to run the N P M run fraud check command. Do you approve?", no paths). A plain yes approves and a plain no denies. Anything else ("what is this command?", "yes, but...") denies for now and keeps the line open: Claude hears what you said, answers you on the call, and asks again if you want it to go ahead. Only a clear yes ever approves, and no answer or a busy line leaves the normal prompt on screen. On by default; switch it off in Settings (When Claude should call you).
-- **Desktop notifications.** A toast on Windows, macOS and Linux when you miss a call (with what Claude wanted to say), when the line drops mid-call, and when an update is waiting. Add yap-fc to your Do Not Disturb priority list so a missed call still gets through. `YAPFC_NOTIFY=0` turns them off.
+- **Claude hears you while it works.** Say "call me back when it's done" during a long job and Claude gets it right away, through a small background watcher. Nothing you say is lost.
+- **You choose how often Claude calls.** Balanced (default), everything, only questions, only long tasks, or status updates only. A call of a kind you turned off is refused.
+- **Approve permissions by phone.** In Claude Code's ask-first mode, a stuck approval prompt rings you with a plain-spoken line. A clear yes approves, a clear no denies, and anything else ("what is this command?") keeps the line open so Claude can explain. Claude's own questions are read out the same way. On by default; switch it off in Settings.
+- **Desktop notifications.** A toast when you miss a call, the line drops, or an update is waiting. `YAPFC_NOTIFY=0` turns them off.
 - **No dead air.** While Claude digs into something, a short "one sec" keeps the line alive.
 - **HD voice.** Calls run at 16 kHz over G.722 when your SIP app supports it, so the voice sounds like a call from this decade.
 - **12 voices**, with a live preview, plus your own pronunciation list for tricky words (`kubectl = cube control`).
@@ -114,10 +101,9 @@ Also listed on [Glama](https://glama.ai/mcp/servers/Aayush-683/yap-fc) (browse t
 
 ## How it works
 
-```
-Claude Code ──MCP──▶ yap-fc-mcp ──127.0.0.1──▶ yap-fc tray app ──SIP/SRTP──▶ your phone
-                                               Whisper in · Kokoro out
-```
+<p align="center">
+  <img src="assets/readme/workflow.svg" width="100%" alt="Claude Code talks MCP to yap-fc-mcp, which talks to the tray app on 127.0.0.1, which rings your phone over SIP.">
+</p>
 
 - **`yap-fc-mcp`** gives Claude five tools: `call_start`, `converse`, `say`, `update`, `call_end`, and instructions for when to use them (a finished long task, a blocker, a decision. Never for quick answers).
 - **`yap-fc-mcp watch`** is a tiny helper Claude runs in the background during a call (as a Claude Code Monitor). It prints one line each time you say something while Claude is busy, so Claude reacts at once, and it lives for the session (up to 30 minutes per Monitor), across calls. While you're silent it prints nothing, so it costs no tokens.
@@ -164,6 +150,10 @@ Environment knobs: `YAPFC_MODELS` (models folder), `YAPFC_NOTIFY=0` (turn off de
 - [ ] **Incoming calls:** ring Claude from your phone to hand it a task or ask a question.
   > Needs a second SIP account, an allow-list so only you can ring it, and a headless Claude session started on answer
   >
+
+## Contributing
+
+Bug reports, fixes and ideas are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
