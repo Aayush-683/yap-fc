@@ -103,6 +103,7 @@
 
   .field { display: block; margin-bottom: 12px; }
   .field > span { display: block; margin-bottom: 5px; font-size: 13px; color: var(--muted); }
+  .sub { margin: 16px 0 8px; font-size: 13px; font-weight: 500; color: var(--faint); }
   .hint { display: block; margin-top: 5px; font-size: 12px; font-style: normal; color: var(--faint); }
   input[type=text], input[type=password], input[type=search] {
     width: 100%; height: 40px; padding: 0 12px;
@@ -380,7 +381,12 @@
   </div>
 
   <section>
-    <h2>How often should Claude call you?</h2>
+    <h2>When should Claude call you?</h2>
+    <label class="toggle">
+      <span class="txt"><b>When it needs your approval</b><small>In manual mode, a stuck permission prompt rings you. Say yes to approve or no to deny. Say anything else, like "what is this command?", and Claude stays on the line to talk it through.</small></span>
+      <input type="checkbox" id="perm_call"><span class="track"></span>
+    </label>
+    <h3 class="sub">Otherwise, how often?</h3>
     <div class="freq" role="radiogroup" aria-label="How often Claude calls">
       <label><input type="radio" name="call_policy" value="balanced"><span class="txt"><b>Balanced <span class="tag">Default</span></b><small>Decisions only you can make, and long jobs when they finish.</small></span></label>
       <label><input type="radio" name="call_policy" value="all"><span class="txt"><b>Everything</b><small>Questions, progress updates and finished tasks, big or small.</small></span></label>
@@ -388,7 +394,7 @@
       <label><input type="radio" name="call_policy" value="long"><span class="txt"><b>Only long tasks</b><small>When something that ran 10+ minutes is done.</small></span></label>
       <label><input type="radio" name="call_policy" value="updates"><span class="txt"><b>Status updates</b><small>What's done and what's left. No questions.</small></span></label>
     </div>
-    <em class="hint">Applies after Save. Sessions already open follow it best-effort until restarted.</em>
+    <em class="hint">Applies after Save. Approval calls need a Claude Code session started after install; open sessions follow the frequency best-effort until restarted.</em>
   </section>
 
   <details class="fold" id="voice-fold">
@@ -433,11 +439,11 @@
 <script>
 // opened in a plain browser (design preview): fake backend. Add ?login to see the sign-in screen.
 const invoke = window.__TAURI__ ? window.__TAURI__.core.invoke : async (c) => ({
-  get_settings: { settings: { user: "your-username", domain: "sip.linphone.org", callee: "", display_name: "Claude", voice: 18, wide: true, barge_in: true, soft: true, autostart: true, models_dir: "", pronunciations: "", call_policy: "balanced", only_my_voice: true }, enrolled: false, has_password: !location.search.includes("login"), connected: location.search.includes("connected"), version: "0.1.0", status: "Ready. Claude can call you.", voices: [["am_puck (default, playful)", 18], ["am_adam", 11], ["am_echo", 12], ["am_eric", 13], ["am_fenrir", 14], ["am_liam", 15], ["am_michael", 16], ["am_onyx", 17], ["af_heart", 3], ["af_bella", 2], ["bm_daniel", 24], ["bm_george", 26]] },
+  get_settings: { settings: { user: "your-username", domain: "sip.linphone.org", callee: "", display_name: "Claude", voice: 18, wide: true, barge_in: true, soft: true, autostart: true, models_dir: "", pronunciations: "", call_policy: "balanced", perm_call: true, only_my_voice: true }, enrolled: false, has_password: !location.search.includes("login"), connected: location.search.includes("connected"), version: "0.1.0", status: "Ready. Claude can call you.", voices: [["am_puck (default, playful)", 18], ["am_adam", 11], ["am_echo", 12], ["am_eric", 13], ["am_fenrir", 14], ["am_liam", 15], ["am_michael", 16], ["am_onyx", 17], ["af_heart", 3], ["af_bella", 2], ["bm_daniel", 24], ["bm_george", 26]] },
 }[c] ?? null);
 const $ = (id) => document.getElementById(id);
 const textIds = ["user", "domain", "callee", "display_name", "models_dir", "pronunciations"];
-const boolIds = ["wide", "barge_in", "soft", "autostart", "only_my_voice", "count_me"];
+const boolIds = ["wide", "barge_in", "soft", "autostart", "only_my_voice", "count_me", "perm_call"];
 let loaded = false, routed = false, hasPw = false, calling = false;
 let voices = [], playing = 0, waiting = 0;
 

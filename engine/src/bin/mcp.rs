@@ -246,6 +246,9 @@ fn hook(kind: &str) {
     let mut input = String::new();
     let _ = std::io::stdin().read_to_string(&mut input);
     let v: Value = serde_json::from_str(&input).unwrap_or(Value::Null);
+    if kind == "permission" {
+        return permission(&v);
+    }
     let anc = yapfc_engine::hooks::ancestors().iter().map(u32::to_string).collect::<Vec<_>>().join(",");
     let text = forward_h("pending", &Value::Null, "", false, &[("x-yapfc-anc", anc)]);
     if text.trim().is_empty() || text.starts_with("[ERROR]") {
@@ -259,6 +262,82 @@ fn hook(kind: &str) {
     } else {
         println!("{}", json!({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}}));
     }
+}
+
+/// Last path segment, quotes off: file and program names are fine to say aloud, directories are not.
+fn base(p: &str) -> &str {
+    p.trim_matches(['"', '\'']).rsplit(['/', '\\']).next().unwrap_or("")
+}
+
+/// A shell command as words a person would say: program plus its first two non-flag arguments, no paths.
+/// `cd x && npm run fraud-check --fix` -> "N P M run fraud check".
+fn speakable_command(cmd: &str) -> String {
+    let seg = cmd.split(['\n', ';', '|', '&']).map(str::trim).find(|s| !s.is_empty() && !s.starts_with("cd ")).unwrap_or("");
+    let mut toks = seg.split_whitespace().skip_while(|t| t.contains('=') && !t.starts_with('-'));
+    let Some(prog) = toks.next() else { return String::new() };
+    let prog = base(prog).trim_end_matches(".exe");
+    let args = toks.filter(|t| !t.starts_with('-')).map(|t| {
+        let b = base(t);
+        b.rsplit_once('.').filter(|(n, e)| !n.is_empty() && e.len() <= 4).map_or(b, |(n, _)| n).replace(['-', '_'], " ")
+    });
+    std::iter::once(prog.to_string()).chain(args.take(2))
+        .map(|w| match w.to_lowercase().as_str() {
+            "npm" => "N P M".into(),
+            "pnpm" => "P N P M".into(),
+            "npx" => "N P X".into(),
+            "kubectl" => "cube control".into(),
+            "gcloud" => "G cloud".into(),
+            "psql" => "P S Q L".into(),
+            "ssh" => "S S H".into(),
+            _ => w,
+        })
+        .collect::<Vec<String>>().join(" ")
+}
+
+/// What the tool wants, as a phrase to speak after "permission to". No directories, flags or ids.
+fn describe(tool: &str, input: &Value) -> String {
+    let field = |k: &str| input.get(k).and_then(Value::as_str).unwrap_or("");
+    let file = || match base(field("file_path")) { "" => "a file".to_string(), n => format!("the file {n}") };
+    match tool {
+        "Bash" | "PowerShell" => match speakable_command(field("command")).as_str() {
+            "" => "run a shell command".into(),
+            c => format!("run the {c} command"),
+        },
+        "Edit" | "MultiEdit" | "NotebookEdit" => format!("edit {}", file()),
+        "Write" => format!("write {}", file()),
+        "Read" => format!("read {}", file()),
+        "WebFetch" => "open a web page".into(),
+        "WebSearch" => "search the web".into(),
+        "Task" | "Agent" => "start a helper agent".into(),
+        t if t.starts_with("mcp__") => {
+            let mut p = t.split("__").skip(1);
+            let (server, name) = (p.next().unwrap_or(""), p.next().unwrap_or(""));
+            format!("use the {} tool from {}", name.replace('_', " "), server.replace(['_', '-'], " "))
+        }
+        t => format!("use the {t} tool"),
+    }
+}
+
+/// `hook permission`: Claude Code is stuck on an approval prompt. If the user turned on "call me for permissions",
+/// the daemon phones them; their spoken yes/no becomes the decision. Prints nothing (= the normal prompt stays) on
+/// anything but a clear answer, so a failed call can never approve by accident. A reply that is neither a plain yes
+/// nor a plain no denies, and the deny message hands Claude what was said while the line stays open.
+fn permission(v: &Value) {
+    let tool = v.get("tool_name").and_then(Value::as_str).unwrap_or("");
+    // updating installs software, so it keeps its normal prompt
+    let phone_tool = tool.starts_with("mcp__yap-fc__") && !tool.ends_with("__update");
+    let text = format!("Hey, Claude here. I'm stuck waiting on your permission to {}. Do you approve?", describe(tool, v.get("tool_input").unwrap_or(&Value::Null)));
+    let anc = yapfc_engine::hooks::ancestors().iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+    let out = forward_h("permission", &json!({"text": text, "kind": if phone_tool { "phone_tool" } else { "" }}), "", false, &[("x-yapfc-anc", anc)]);
+    let decision = match out.trim().split_once('\n') {
+        Some(("deny", said)) => json!({"behavior": "deny", "message": format!("Not approved: the user answered your permission call with something other than a plain yes or no. {said} The phone call is STILL OPEN and they are waiting. Do not retry the action yet. Reply to them with the yap-fc converse tool: answer their question or take their instruction, and if they then say yes, retry the same action (their yes is remembered, so it will not ask again) and then end the call with call_end. If they say no or are done, just end the call with call_end.")}),
+        _ => match out.trim() {
+            "allow" => json!({"behavior": "allow"}),
+            "deny" => json!({"behavior": "deny", "message": "The user said no on the phone call."}),
+            _ => return,
+        },
+    };
+    println!("{}", json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": decision}}));
 }
 
 fn main() {
@@ -281,6 +360,16 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn permission_text_is_spoken_plainly() {
+        let d = |t: &str, i: Value| describe(t, &i);
+        assert_eq!(d("Bash", json!({"command": "cd /d/Coding/x && npm run fraud-check --fix"})), "run the N P M run fraud check command");
+        assert_eq!(d("Bash", json!({"command": "python C:\\work\\scripts\\fraud_check.py --all"})), "run the python fraud check command");
+        assert_eq!(d("Bash", json!({"command": "git push origin main"})), "run the git push origin command");
+        assert_eq!(d("Bash", json!({"command": ""})), "run a shell command");
+        assert_eq!(d("Edit", json!({"file_path": "D:\\a\\b\\server.rs"})), "edit the file server.rs");
+        assert_eq!(d("mcp__claude-in-chrome__navigate", json!({})), "use the navigate tool from claude in chrome");
+    }
     #[test]
     fn protocol_basics() {
         let init = handle(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}})).unwrap();

@@ -1,12 +1,12 @@
 //! Claude Code hooks for yap-fc: `hook post` shows the user's unanswered phone words after every tool call,
-//! `hook stop` refuses to stop while they wait. This file adds and removes only those two entries in
+//! `hook stop` refuses to stop while they wait, `hook permission` phones them for a tool approval. This file adds and removes only those entries in
 //! `~/.claude/settings.json` and never touches anything else in it.
 
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 use std::path::Path;
 
-const EVENTS: [(&str, &str); 2] = [("PostToolUse", "post"), ("Stop", "stop")];
+const EVENTS: [(&str, &str); 3] = [("PostToolUse", "post"), ("Stop", "stop"), ("PermissionRequest", "permission")];
 
 fn command(exe: &str, kind: &str) -> String {
     format!("\"{}\" hook {kind}", exe.replace('\\', "/"))
@@ -14,7 +14,7 @@ fn command(exe: &str, kind: &str) -> String {
 
 /// One of our own entries: a yap-fc-mcp `hook post|stop` command (whatever path the exe had).
 fn is_ours(cmd: &str) -> bool {
-    cmd.contains("mcp") && (cmd.ends_with(" hook post") || cmd.ends_with(" hook stop"))
+    cmd.contains("mcp") && [" hook post", " hook stop", " hook permission"].iter().any(|s| cmd.ends_with(s))
 }
 
 /// Settings without any of our entries; groups that held only ours are dropped, everything else is kept.
@@ -45,7 +45,11 @@ pub fn merge(v: Value, exe: &str) -> Value {
     for (event, kind) in EVENTS {
         let groups = hooks.entry(event).or_insert_with(|| json!([]));
         if let Some(a) = groups.as_array_mut() {
-            a.push(json!({"hooks": [{"type": "command", "command": command(exe, kind)}]}));
+            let mut h = json!({"type": "command", "command": command(exe, kind)});
+            if kind == "permission" {
+                h["timeout"] = json!(150); // dial + ring + a spoken answer outlasts the default
+            }
+            a.push(json!({"hooks": [h]}));
         }
     }
     v

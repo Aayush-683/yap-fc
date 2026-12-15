@@ -49,6 +49,7 @@ struct Settings {
     models_dir: String,
     pronunciations: String,
     call_policy: String, // balanced | all | questions | long | updates
+    perm_call: bool,     // phone me when Claude Code is stuck on a permission prompt
     only_my_voice: bool, // ignore other people's voices once the user has enrolled theirs
     count_me: bool,      // anonymous install + call counter on the author's site
 }
@@ -68,6 +69,7 @@ impl Default for Settings {
             models_dir: String::new(),
             pronunciations: String::new(),
             call_policy: "balanced".into(),
+            perm_call: true,
             only_my_voice: true,
             count_me: true,
         }
@@ -202,6 +204,7 @@ fn apply(sh: &Shared, s: &Settings) {
         app.speech.tts.lock().unwrap().sid = s.voice;
         app.speech.stt.lock().unwrap().set_primary(if s.only_my_voice { load_voiceprint() } else { None });
         *app.policy.write().unwrap() = s.call_policy.clone();
+        app.perm_call.store(s.perm_call, SeqCst);
         if let Some(c) = sip_cfg(s) {
             *app.cfg.write().unwrap() = c;
         }

@@ -29,6 +29,7 @@ pub struct App {
     cur_call: AtomicU64,             // bumped by every successful dial
     timed_out: AtomicBool,           // the daemon hung up after long dead air
     pub paused: AtomicBool,    // the tray's Pause: no new calls while set
+    pub perm_call: AtomicBool, // the "call me for permissions" setting: the PermissionRequest hook may ring
     pub policy: std::sync::RwLock<String>, // how often Claude may call: balanced | all | questions | long | updates
     pub wire: std::sync::RwLock<Option<crate::codec::Wire>>, // codec of the latest call
     pub update: std::sync::RwLock<Option<String>>, // version waiting to install, set by the tray app
@@ -39,6 +40,10 @@ pub struct App {
     acked: AtomicBool,                             // the last turn got an instant ack
     last_loss: std::sync::Mutex<Option<(String, f32)>>, // (local address, % packets lost) of the last call
     owner_pid: std::sync::atomic::AtomicU32, // the agent process behind `owner`: hooks of other sessions stay quiet
+    perm_anc: std::sync::Mutex<Vec<u32>>, // ancestors of the hook that left a permission call open
+    perm_ask: std::sync::Mutex<Option<(String, std::time::Instant)>>, // the permission request that was denied to talk it over: what was said aloud, and when
+    perm_yes: AtomicBool, // the latest reply in that conversation was a plain yes
+    perm_conv: AtomicBool, // the call is a permission conversation: no listener to nag about
     pending: std::sync::Mutex<Vec<(u64, String)>>, // what the user said that the agent has not answered yet (ms, words)
 }
 
@@ -56,7 +61,7 @@ impl App {
     }
 
     pub fn new(cfg: SipConfig, speech: Arc<Speech>, token: String) -> Arc<Self> {
-        let app = Arc::new(Self { cfg: std::sync::RwLock::new(cfg), speech, token, call: Mutex::new(None), gen: AtomicU64::new(0), polls: Default::default(), owner: Default::default(), cur_call: AtomicU64::new(0), timed_out: AtomicBool::new(false), paused: AtomicBool::new(false), policy: std::sync::RwLock::new("balanced".into()), wire: Default::default(), update: Default::default(), installer: Default::default(), notifier: Default::default(), on_call: Default::default(), fillers: Default::default(), acked: AtomicBool::new(false), last_loss: Default::default(), pending: Default::default(), owner_pid: Default::default() });
+        let app = Arc::new(Self { cfg: std::sync::RwLock::new(cfg), speech, token, call: Mutex::new(None), gen: AtomicU64::new(0), polls: Default::default(), owner: Default::default(), cur_call: AtomicU64::new(0), timed_out: AtomicBool::new(false), paused: AtomicBool::new(false), perm_call: AtomicBool::new(true), policy: std::sync::RwLock::new("balanced".into()), wire: Default::default(), update: Default::default(), installer: Default::default(), notifier: Default::default(), on_call: Default::default(), fillers: Default::default(), acked: AtomicBool::new(false), last_loss: Default::default(), pending: Default::default(), owner_pid: Default::default(), perm_anc: Default::default(), perm_ask: Default::default(), perm_yes: AtomicBool::new(false), perm_conv: AtomicBool::new(false) });
         let a = app.clone();
         std::thread::spawn(move || {
             render_fillers(&a);
@@ -121,6 +126,9 @@ struct Req {
     #[serde(default)]
     kind: String, // call_start only: question | long_task | update (why the agent is calling)
 }
+
+/// `owner` of a call a permission hook left open: no session id yet, the first of its own Claude Code process to use it takes over.
+const PERM_OWNER: &str = "*perm";
 
 /// Does the user's call-frequency setting allow a call of this kind? An unknown or missing kind is let through:
 /// the agent's instructions already carry the policy, this only stops a call it labelled as one the user turned off.
@@ -313,6 +321,7 @@ fn net_note(app: &App, call: &Call) -> String {
 
 fn record_loss(app: &App, ip: String, loss: Option<f32>) {
     if let Some(l) = loss {
+        tracing::info!("call ended, {l:.1}% of audio packets lost");
         *app.last_loss.lock().unwrap() = Some((ip, l));
     }
 }
@@ -355,6 +364,7 @@ fn arm_filler(app: Arc<App>) {
 }
 
 async fn run_start(app: &Arc<App>, text: &str) -> String {
+    app.perm_conv.store(false, SeqCst);
     app.gen.fetch_add(1, SeqCst);
     app.pending.lock().unwrap().clear();
     let mut slot = app.call.lock().await;
@@ -508,14 +518,26 @@ async fn call_start(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req
 
 /// Another session's call is up: converse, say and call_end are not this session's to use (checked before
 /// `gen` is bumped, so a stray request cannot cancel the owner's filler or dead-air timer).
-fn foreign(app: &App, sess: &str) -> Option<String> {
-    (*app.owner.lock().unwrap() != sess && app.in_call()).then(|| "[BUSY] the user is on a call that belongs to another agent session. Do not use converse, say or call_end on it; leave your update as text in chat.".into())
+fn foreign(app: &App, h: &HeaderMap) -> Option<String> {
+    let sess = session(h);
+    let mut owner = app.owner.lock().unwrap();
+    if *owner == sess || !app.in_call() {
+        return None;
+    }
+    // a permission call left open: the Claude Code session whose hook rang the user takes it over
+    let ppid = header_u32(h, "x-yapfc-ppid");
+    if *owner == PERM_OWNER && ppid != 0 && app.perm_anc.lock().unwrap().contains(&ppid) {
+        *owner = sess;
+        app.owner_pid.store(ppid, SeqCst);
+        return None;
+    }
+    Some("[BUSY] the user is on a call that belongs to another agent session. Do not use converse, say or call_end on it; leave your update as text in chat.".into())
 }
 
 async fn converse(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>) -> Res {
     authed(&app, &h)?;
     let sess = session(&h);
-    if let Some(busy) = foreign(&app, &sess) {
+    if let Some(busy) = foreign(&app, &h) {
         return Ok(busy);
     }
     app.gen.fetch_add(1, SeqCst);
@@ -523,6 +545,9 @@ async fn converse(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>)
     let mut slot = app.call.lock().await;
     let Some(call) = slot.as_mut() else { return Ok(no_call(&app, "[NO ACTIVE CALL] call call_start first")) };
     let mut out = format!("{missed}{}", turn(call, &r.text, true).await);
+    if app.perm_ask.lock().unwrap().is_some() {
+        app.perm_yes.store(verdict(&out) == Verdict::Yes, SeqCst);
+    }
     if call.is_ended() {
         app.notify("Call ended", "The line closed mid-call. If Claude was still working, it will call back.");
         let ended = slot.take().unwrap();
@@ -542,7 +567,7 @@ async fn converse(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>)
 async fn say_only(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>) -> Res {
     authed(&app, &h)?;
     let sess = session(&h);
-    if let Some(busy) = foreign(&app, &sess) {
+    if let Some(busy) = foreign(&app, &h) {
         return Ok(busy);
     }
     app.gen.fetch_add(1, SeqCst);
@@ -658,7 +683,7 @@ fn poll_age(app: &App, sess: &str) -> u64 {
 
 /// A marker the MCP wrapper turns into "start the watcher": this session's watcher has not polled for a while.
 fn watch_note(app: &App, sess: &str) -> &'static str {
-    if poll_age(app, sess) > 40_000 { "\n[WATCH NOT RUNNING]" } else { "" }
+    if poll_age(app, sess) > 40_000 && !app.perm_conv.load(SeqCst) { "\n[WATCH NOT RUNNING]" } else { "" }
 }
 
 /// Long-poll for a session's `watch` helper: returns what the user says (once they pause) while the agent works.
@@ -727,6 +752,7 @@ async fn heard(State(app): State<Arc<App>>, h: HeaderMap) -> Res {
 /// Speaks the closing line and hangs up. If the user talks over the goodbye they are not done: the call stays
 /// up and what they said goes back to the agent (second value true). `agent` is false for the app's own test call.
 async fn run_end(app: &App, text: &str, agent: bool) -> (String, bool) {
+    app.perm_conv.store(false, SeqCst);
     app.gen.fetch_add(1, SeqCst);
     app.pending.lock().unwrap().clear();
     let mut slot = app.call.lock().await;
@@ -757,7 +783,7 @@ async fn run_end(app: &App, text: &str, agent: bool) -> (String, bool) {
 
 async fn call_end(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>) -> Res {
     authed(&app, &h)?;
-    if let Some(busy) = foreign(&app, &session(&h)) {
+    if let Some(busy) = foreign(&app, &h) {
         return Ok(busy);
     }
     let (mut out, kept) = run_end(&app, &r.text, true).await;
@@ -767,6 +793,101 @@ async fn call_end(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>)
         arm_deadair(app.clone());
     }
     Ok(format!("{out}{}", update_note(&app)))
+}
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum Verdict {
+    Yes,
+    No,    // a short, plain refusal
+    Other, // anything else: a question, a condition, mumbling, a long answer
+}
+
+/// Only a short, plain yes approves; a refusal word or a question word anywhere rules that out.
+fn verdict(said: &str) -> Verdict {
+    let Some(said) = said.strip_prefix("User replied:") else { return Verdict::Other };
+    let n = norm(said);
+    let w: Vec<&str> = n.split(' ').collect();
+    const NO: [&str; 11] = ["no", "nope", "nah", "not", "deny", "denied", "dont", "reject", "stop", "cancel", "negative"];
+    const ASK: [&str; 13] = ["what", "whats", "why", "which", "how", "explain", "describe", "repeat", "huh", "pardon", "sorry", "wait", "hold"];
+    const YES: [&str; 11] = ["yes", "yeah", "yep", "yup", "yea", "approve", "approved", "allow", "sure", "okay", "ok"];
+    if w.iter().any(|x| NO.contains(x)) {
+        if w.len() <= 3 { Verdict::No } else { Verdict::Other }
+    } else if w.iter().any(|x| ASK.contains(x)) || n.contains("tell me") || n.contains("say that again") {
+        Verdict::Other
+    } else if w.len() <= 6 && (w.iter().any(|x| YES.contains(x)) || n.contains("go ahead") || n.contains("do it")) {
+        Verdict::Yes
+    } else {
+        Verdict::Other
+    }
+}
+
+/// Is the live call this hook's own Claude Code session's? (it took it over with converse, or placed it with call_start)
+fn owned_call(app: &App, anc: &[u32]) -> bool {
+    let pid = app.owner_pid.load(SeqCst);
+    pid != 0 && anc.contains(&pid)
+}
+
+/// The PermissionRequest hook's call: asks the user about a tool approval and returns `allow`, `deny`, `ask`
+/// ("ask" = leave it to the normal terminal prompt: setting off, paused, busy line, no answer) or
+/// `deny\n<what they said>`: they answered with something other than a plain yes/no, so the line stays open and
+/// the agent talks to them with converse (or hangs up with call_end).
+async fn permission(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>) -> Res {
+    authed(&app, &h)?;
+    if !app.perm_call.load(SeqCst) || app.paused.load(SeqCst) {
+        return Ok("ask".into());
+    }
+    // the phone tools themselves (converse, say, call_end): approving them in the terminal would stall the call
+    if r.kind == "phone_tool" {
+        return Ok("allow".into());
+    }
+    let anc: Vec<u32> = h.get("x-yapfc-anc").and_then(|v| v.to_str().ok()).unwrap_or("").split(',').filter_map(|s| s.trim().parse().ok()).collect();
+    let reuse = app.in_call(); // the agent already has the user on the line: ask over it instead of dialling
+    if reuse && !owned_call(&app, &anc) {
+        return Ok("ask".into());
+    }
+    let said = if reuse {
+        // they already said a plain yes while talking this very request over: no second ask
+        let asked = app.perm_ask.lock().unwrap().take();
+        if app.perm_yes.swap(false, SeqCst) && asked.is_some_and(|(t, at)| t == r.text && at.elapsed() < Duration::from_secs(300)) {
+            return Ok("allow".into());
+        }
+        app.gen.fetch_add(1, SeqCst);
+        let mut slot = app.call.lock().await;
+        let Some(call) = slot.as_mut().filter(|c| !c.is_ended()) else { return Ok("ask".into()) };
+        turn(call, &r.text, false).await
+    } else {
+        *app.perm_ask.lock().unwrap() = None;
+        run_start(&app, &r.text).await
+    };
+    tracing::info!("permission: heard {said:?}");
+    let (out, bye) = match verdict(&said) {
+        Verdict::Yes => ("allow", "Great, approved."),
+        Verdict::No => ("deny", "Okay, I'll deny it."),
+        Verdict::Other if !said.starts_with("User replied:") => ("ask", "No worries, it's waiting on your screen."),
+        Verdict::Other => {
+            *app.owner.lock().unwrap() = PERM_OWNER.into();
+            *app.perm_anc.lock().unwrap() = anc;
+            *app.perm_ask.lock().unwrap() = Some((r.text.clone(), std::time::Instant::now()));
+            app.perm_yes.store(false, SeqCst);
+            app.perm_conv.store(true, SeqCst);
+            app.owner_pid.store(0, SeqCst);
+            if reuse {
+                arm_filler(app.clone());
+                arm_deadair(app.clone());
+            }
+            return Ok(format!("deny\n{said}"));
+        }
+    };
+    if reuse {
+        if let Some(call) = app.call.lock().await.as_mut().filter(|c| !c.is_ended()) {
+            let _ = call.say(bye).await;
+        }
+        arm_filler(app.clone());
+        arm_deadair(app.clone());
+    } else {
+        run_end(&app, &format!("{bye} Bye!"), false).await;
+    }
+    Ok(out.into())
 }
 
 /// The MCP wrapper reads this at start-up to word its instructions.
@@ -789,6 +910,7 @@ pub async fn serve(app: Arc<App>, port: &str) -> Result<()> {
         .route("/heard", post(heard))
         .route("/pending", post(pending))
         .route("/policy", post(policy))
+        .route("/permission", post(permission))
         .route("/call_end", post(call_end))
         .route("/update", post(update))
         .route("/status", get(status))
@@ -801,7 +923,24 @@ pub async fn serve(app: Arc<App>, port: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{pending_msg, policy_allows};
+    use super::{pending_msg, policy_allows, verdict, Verdict::*};
+
+    #[test]
+    fn verdict_fails_safe() {
+        let say = |t: &str| verdict(&format!("User replied: \"{t}\""));
+        assert_eq!(say("Yes."), Yes);
+        assert_eq!(say("yeah go ahead"), Yes);
+        assert_eq!(say("No, don't"), No);
+        assert_eq!(say("what is this command"), Other);
+        assert_eq!(say("okay what is it exactly"), Other);
+        assert_eq!(say("yes what is it, no wait"), Other);
+        assert_eq!(say("no run the other one instead"), Other);
+        assert_eq!(say("hmm let me think about it for a bit sure"), Other);
+        assert_eq!(say("mm"), Other);
+        assert_eq!(say("I am not sure"), Other);
+        assert_eq!(say("not sure"), No);
+        assert_eq!(verdict("[SILENCE] user said nothing"), Other);
+    }
     #[test]
     fn call_policy_filters_by_kind() {
         assert!(policy_allows("balanced", "question") && policy_allows("balanced", "long_task") && !policy_allows("balanced", "update"));
