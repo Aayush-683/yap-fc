@@ -80,6 +80,43 @@ yap-fc then lives in your tray and starts on login.
 
 </details>
 
+<details>
+<summary><b>Connect Claude Code manually</b></summary>
+
+The **Connect to Claude Code** button runs this for you. To do it by hand, register the MCP server, pointing at the `yap-fc-mcp` file that ships with the app:
+
+```bash
+claude mcp add yap-fc --scope user -- "<path to yap-fc-mcp>"
+```
+
+On Windows the default path is `%LOCALAPPDATA%\yap-fc\mcp\yap-fc-mcp.exe`. Start a **new** Claude Code session afterwards. Check it with `claude mcp list`.
+
+Or add it to `~/.claude.json` yourself:
+
+```json
+{
+  "mcpServers": {
+    "yap-fc": { "command": "<path to yap-fc-mcp>", "args": [] }
+  }
+}
+```
+
+**Hooks (optional).** These make phone approvals, the "you said something" watcher and the stop guard work. Add them to `~/.claude/settings.json`, with the same path (forward slashes on Windows):
+
+```json
+{
+  "hooks": {
+    "PostToolUse": [{ "hooks": [{ "type": "command", "command": "\"<path to yap-fc-mcp>\" hook post" }] }],
+    "Stop": [{ "hooks": [{ "type": "command", "command": "\"<path to yap-fc-mcp>\" hook stop" }] }],
+    "PermissionRequest": [{ "hooks": [{ "type": "command", "command": "\"<path to yap-fc-mcp>\" hook permission", "timeout": 150 }] }]
+  }
+}
+```
+
+Without the hooks, Claude can still call you. To remove it, run `claude mcp remove yap-fc --scope user` and delete the three hook entries.
+
+</details>
+
 Also listed on [Glama](https://glama.ai/mcp/servers/Aayush-683/yap-fc) and the [official MCP registry](https://registry.modelcontextprotocol.io/v0/servers?search=yap-fc).
 
 ## How it works
@@ -115,7 +152,26 @@ Environment knobs: `YAPFC_MODELS` (models folder), `YAPFC_NOTIFY=0` (no desktop 
 - [ ] **More languages, coming soon:** pick a language in Settings and its speech model downloads on demand. English stays the default.
 - [ ] **Incoming calls:** ring Claude from your phone to hand it a task. Needs a second SIP account, an allow-list so only you can ring it, and a headless Claude session started on answer.
 
-Everything else on the original list has shipped: see [Releases](https://github.com/Aayush-683/yap-fc/releases).
+<details>
+<summary><b>Already shipped</b></summary>
+
+- [X] Claude calls you over a free SIP account, with Claude Code MCP tools
+- [X] Speech recognition and voice run locally (Whisper, Kokoro)
+- [X] Barge-in, patient turn-taking, and "one sec" fillers
+- [X] 12 voices with live preview and a pronunciation list
+- [X] HD voice: G.722 at 16 kHz with automatic fallback to normal quality
+- [X] Pause and resume calls from the window or tray
+- [X] In-app updates and a listing in the official MCP registry
+- [X] Claude hears you while it works (background watcher), and call-back requests are honoured
+- [X] Only-my-voice: enroll once and background voices are ignored
+- [X] macOS build is ad-hoc signed, and Connect finds `claude` on macOS and Linux
+- [X] Barge-in keeps the call alive, with a 1s mic mute on every line Claude speaks
+- [X] Opening line pre-rendered while the phone rings
+- [X] Desktop notifications for missed calls, dropped calls and updates
+- [X] The window stays open after an in-app update
+- [X] Approve Claude Code permission prompts by phone, and Claude's own questions are read out
+
+</details>
 
 ## Contributing
 
