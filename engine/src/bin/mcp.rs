@@ -318,6 +318,20 @@ fn describe(tool: &str, input: &Value) -> String {
     }
 }
 
+/// The first AskUserQuestion question and its options as one spoken line; the rest are left to the converse that follows.
+fn question_text(input: &Value) -> String {
+    let qs = input.get("questions").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
+    let Some(q) = qs.first() else { return "Hey, Claude here. I have a question for you.".into() };
+    let said = q.get("question").and_then(Value::as_str).unwrap_or("I have a question for you.");
+    let opts: Vec<&str> = q.get("options").and_then(Value::as_array).map(|o| o.iter().filter_map(|o| o.get("label").and_then(Value::as_str)).collect()).unwrap_or_default();
+    let mut t = format!("Hey, Claude here. {said}");
+    if let Some((last, rest)) = opts.split_last() {
+        t += &if rest.is_empty() { format!(" The option is {last}.") } else { format!(" The options are {}, or {last}.", rest.join(", ")) };
+    }
+    if qs.len() > 1 { t += &format!(" I have {} more after this.", qs.len() - 1); }
+    t
+}
+
 /// `hook permission`: Claude Code is stuck on an approval prompt. If the user turned on "call me for permissions",
 /// the daemon phones them; their spoken yes/no becomes the decision. Prints nothing (= the normal prompt stays) on
 /// anything but a clear answer, so a failed call can never approve by accident. A reply that is neither a plain yes
@@ -326,10 +340,14 @@ fn permission(v: &Value) {
     let tool = v.get("tool_name").and_then(Value::as_str).unwrap_or("");
     // updating installs software, so it keeps its normal prompt
     let phone_tool = tool.starts_with("mcp__yap-fc__") && !tool.ends_with("__update");
-    let text = format!("Hey, Claude here. I'm stuck waiting on your permission to {}. Do you approve?", describe(tool, v.get("tool_input").unwrap_or(&Value::Null)));
+    let ask = tool == "AskUserQuestion";
+    let input = v.get("tool_input").unwrap_or(&Value::Null);
+    let text = if ask { question_text(input) } else { format!("Hey, Claude here. I'm stuck waiting on your permission to {}. Do you approve?", describe(tool, input)) };
+    let kind = if phone_tool { "phone_tool" } else if ask { "ask_question" } else { "" };
     let anc = yapfc_engine::hooks::ancestors().iter().map(u32::to_string).collect::<Vec<_>>().join(",");
-    let out = forward_h("permission", &json!({"text": text, "kind": if phone_tool { "phone_tool" } else { "" }}), "", false, &[("x-yapfc-anc", anc)]);
+    let out = forward_h("permission", &json!({"text": text, "kind": kind}), "", false, &[("x-yapfc-anc", anc)]);
     let decision = match out.trim().split_once('\n') {
+        Some(("deny", said)) if ask => json!({"behavior": "deny", "message": format!("The user is answering your question on a live phone call instead of the terminal. {said} The call is STILL OPEN and they are waiting. Do not use AskUserQuestion again. Reply with the yap-fc converse tool: confirm what they chose, ask any remaining questions there, then carry on and end the call with call_end.")}),
         Some(("deny", said)) => json!({"behavior": "deny", "message": format!("Not approved: the user answered your permission call with something other than a plain yes or no. {said} The phone call is STILL OPEN and they are waiting. Do not retry the action yet. Reply to them with the yap-fc converse tool: answer their question or take their instruction, and if they then say yes, retry the same action (their yes is remembered, so it will not ask again) and then end the call with call_end. If they say no or are done, just end the call with call_end.")}),
         _ => match out.trim() {
             "allow" => json!({"behavior": "allow"}),
@@ -360,6 +378,13 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn question_is_read_with_options() {
+        let q = json!({"questions": [{"question": "Which db?", "options": [{"label": "Postgres"}, {"label": "SQLite"}]}, {"question": "x"}]});
+        assert_eq!(question_text(&q), "Hey, Claude here. Which db? The options are Postgres, or SQLite. I have 1 more after this.");
+        assert!(question_text(&Value::Null).contains("question"));
+    }
     #[test]
     fn permission_text_is_spoken_plainly() {
         let d = |t: &str, i: Value| describe(t, &i);

@@ -860,7 +860,9 @@ async fn permission(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req
         run_start(&app, &r.text).await
     };
     tracing::info!("permission: heard {said:?}");
-    let (out, bye) = match verdict(&said) {
+    // a question has no yes/no verdict: whatever they say is the answer, so it always keeps the line open
+    let v = if r.kind == "ask_question" { Verdict::Other } else { verdict(&said) };
+    let (out, bye) = match v {
         Verdict::Yes => ("allow", "Great, approved."),
         Verdict::No => ("deny", "Okay, I'll deny it."),
         Verdict::Other if !said.starts_with("User replied:") => ("ask", "No worries, it's waiting on your screen."),
