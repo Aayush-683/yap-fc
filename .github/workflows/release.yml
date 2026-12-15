@@ -51,7 +51,7 @@ jobs:
             Linux) cp app/mcp/yap-fc-mcp mcp-out/yap-fc-mcp-linux ;;
           esac
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: mcp-${{ matrix.os }}
           path: mcp-out/*
@@ -67,7 +67,7 @@ jobs:
           YAPFC_PING_KEY: ${{ secrets.YAPFC_PING_KEY }}
         run: cargo tauri build --config tauri.ci.conf.json
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: yap-fc-${{ matrix.os }}
           path: |
