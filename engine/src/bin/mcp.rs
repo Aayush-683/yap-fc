@@ -347,7 +347,11 @@ fn permission(v: &Value) {
     let anc = yapfc_engine::hooks::ancestors().iter().map(u32::to_string).collect::<Vec<_>>().join(",");
     let out = forward_h("permission", &json!({"text": text, "kind": kind}), "", false, &[("x-yapfc-anc", anc)]);
     let decision = match out.trim().split_once('\n') {
-        Some(("deny", said)) if ask => json!({"behavior": "deny", "message": format!("The user is answering your question on a live phone call instead of the terminal. {said} The call is STILL OPEN and they are waiting. Do not use AskUserQuestion again. Reply with the yap-fc converse tool: confirm what they chose, ask any remaining questions there, then carry on and end the call with call_end.")}),
+        Some(("deny", said)) if ask => {
+            let n = input.get("questions").and_then(Value::as_array).map_or(1, Vec::len);
+            let rest = if n > 1 { format!("That was the answer to question 1 of {n} only. Ask the other {} on the call with converse, one at a time.", n - 1) } else { "That answers your question.".into() };
+            json!({"behavior": "deny", "message": format!("The user is answering your question on a live phone call instead of the terminal. {said} {rest} The call is STILL OPEN and they are waiting. Do not use AskUserQuestion again. Reply with the yap-fc converse tool: confirm what they chose, then carry on and end the call with call_end.")})
+        }
         Some(("deny", said)) => json!({"behavior": "deny", "message": format!("Not approved: the user answered your permission call with something other than a plain yes or no. {said} The phone call is STILL OPEN and they are waiting. Do not retry the action yet. Reply to them with the yap-fc converse tool: answer their question or take their instruction, and if they then say yes, retry the same action (their yes is remembered, so it will not ask again) and then end the call with call_end. If they say no or are done, just end the call with call_end.")}),
         _ => match out.trim() {
             "allow" => json!({"behavior": "allow"}),
