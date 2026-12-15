@@ -89,7 +89,15 @@ The **Connect to Claude Code** button runs this for you. To do it by hand, regis
 claude mcp add yap-fc --scope user -- "<path to yap-fc-mcp>"
 ```
 
-On Windows the default path is `%LOCALAPPDATA%\yap-fc\mcp\yap-fc-mcp.exe`. Start a **new** Claude Code session afterwards. Check it with `claude mcp list`.
+Default paths:
+
+- **Windows:** `%LOCALAPPDATA%\yap-fc\mcp\yap-fc-mcp.exe`
+- **macOS:** `/Applications/yap-fc.app/Contents/Resources/mcp/yap-fc-mcp`
+- **Linux:** `/usr/lib/yap-fc/mcp/yap-fc-mcp` for the `.deb`. An `.AppImage` unpacks to a temporary folder, so use the **Connect** button there, or copy `yap-fc-mcp` somewhere permanent first.
+
+If the path doesn't exist on your machine, press **Connect** once and run `claude mcp get yap-fc` to see the real one.
+
+Start a **new** Claude Code session afterwards. Check it with `claude mcp list`.
 
 Or add it to `~/.claude.json` yourself:
 
