@@ -7155,9 +7155,10 @@ dependencies = [
 
 [[package]]
 name = "yap-fc"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "hmac 0.12.1",
  "keyring",
  "serde",
