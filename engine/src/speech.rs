@@ -24,7 +24,7 @@ impl Models {
 pub struct Stt {
     rec: OfflineRecognizer,
     spk: Option<SpeakerEmbeddingExtractor>,
-    primary: Option<Vec<f32>>,
+    primary: Option<Voice>,
 }
 
 /// Cosine similarity of two voice embeddings.
@@ -80,12 +80,30 @@ impl Stt {
     }
 
     /// The enrolled voice; `None` turns speaker filtering off.
-    pub fn set_primary(&mut self, p: Option<Vec<f32>>) {
+    pub fn set_primary(&mut self, p: Option<Voice>) {
         self.primary = p.filter(|_| self.spk.is_some());
+    }
+
+    pub fn has_primary(&self) -> bool {
+        self.primary.is_some()
+    }
+
+    /// Does `samples` sound like the enrolled voice? Always true when nothing is enrolled.
+    pub fn is_primary(&self, samples: &[f32], min: f32) -> bool {
+        let Some(p) = &self.primary else { return true };
+        let sim = self.embed(samples).map(|e| best_match(p, &e));
+        tracing::info!("barge-in voice check {sim:?} (min {min}, {:.1}s)", samples.len() as f32 / 16_000.0);
+        sim.is_some_and(|s| s >= min)
     }
 
     /// `samples` are mono f32 at 16 kHz. Speech that is not the enrolled voice comes back as "".
     pub fn transcribe(&self, samples: &[f32]) -> String {
+        self.transcribe_as(samples, false)
+    }
+
+    /// `trusted`: this turn is already known to be the caller's (they cut in and passed the voice
+    /// check), so only the low floor applies.
+    pub fn transcribe_as(&self, samples: &[f32], trusted: bool) -> String {
         if too_quiet(samples) {
             tracing::info!("too quiet to be the caller, dropped (rms {:.4})", (samples.iter().map(|v| v * v).sum::<f32>() / samples.len().max(1) as f32).sqrt());
             return String::new();
@@ -93,8 +111,8 @@ impl Stt {
         // clips under ~1.2 s give unreliable voice prints, so they pass unchecked
         if let (Some(p), true) = (&self.primary, samples.len() >= 19_200) {
             if let Some(e) = self.embed(samples) {
-                let sim = cosine(p, &e);
-                let min = std::env::var("YAPFC_SPK_THRESH").ok().and_then(|v| v.parse().ok()).unwrap_or(0.4);
+                let sim = best_match(p, &e);
+                let min = spk_floor(samples.len(), trusted);
                 tracing::info!("speaker match {sim:.2} (min {min})");
                 if sim < min {
                     return String::new();
@@ -111,6 +129,29 @@ impl Stt {
         let raw = s.get_result().map(|r| r.text).unwrap_or_default();
         strip_tags(&raw)
     }
+}
+
+/// One print per kind of speech learned at enrollment (short words, sentences); the best one counts.
+pub type Voice = Vec<Vec<f32>>;
+
+fn best_match(v: &Voice, e: &[f32]) -> f32 {
+    v.iter().map(|p| cosine(p, e)).fold(-1.0, f32::max)
+}
+
+/// How alike a turn must sound. Short clips score low even for the right person, so they get a lower bar.
+fn spk_floor(samples: usize, trusted: bool) -> f32 {
+    if trusted {
+        0.15
+    } else if samples < 48_000 {
+        0.25
+    } else {
+        std::env::var("YAPFC_SPK_THRESH").ok().and_then(|v| v.parse().ok()).unwrap_or(0.4)
+    }
+}
+
+/// Reads a saved voice print: the current list, or the single one older versions wrote.
+pub fn parse_voice(json: &str) -> Option<Voice> {
+    serde_json::from_str::<Voice>(json).ok().or_else(|| serde_json::from_str::<Vec<f32>>(json).ok().map(|p| vec![p]))
 }
 
 pub struct Tts {
@@ -714,5 +755,15 @@ mod speaker_tests {
     fn cosine_is_one_for_same_and_zero_for_orthogonal() {
         assert!((cosine(&[1.0, 2.0], &[2.0, 4.0]) - 1.0).abs() < 1e-6);
         assert!(cosine(&[1.0, 0.0], &[0.0, 1.0]).abs() < 1e-6);
+    }
+}
+
+#[cfg(test)]
+mod voice_tests {
+    #[test]
+    fn reads_old_and_new_voice_files() {
+        assert_eq!(super::parse_voice("[1.0,0.0]"), Some(vec![vec![1.0, 0.0]]));
+        assert_eq!(super::parse_voice("[[1.0],[0.5]]"), Some(vec![vec![1.0], vec![0.5]]));
+        assert_eq!(super::parse_voice("nope"), None);
     }
 }

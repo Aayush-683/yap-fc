@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 200" width="960" height="200" font-family="Segoe UI, -apple-system, Helvetica, Arial, sans-serif" role="img" aria-label="Set up in 4 steps: install yap-fc, get a free account, sign in, connect Claude">
+<rect width="960" height="200" rx="18" fill="#120b10"/>
+<rect x="20" y="20" width="218" height="160" rx="14" fill="#221620" stroke="#ffe8d2" stroke-opacity=".12"/>
+<circle cx="54" cy="56" r="16" fill="#e8894a"/><text x="54" y="62" text-anchor="middle" font-size="16" font-weight="700" fill="#1c0f06">1</text>
+<text x="38" y="108" font-size="19" font-weight="600" fill="#f3e9dc">Install yap-fc</text>
+<text x="38" y="136" font-size="14.5" fill="#cbb9a8">One installer.</text>
+<text x="38" y="157" font-size="14.5" fill="#cbb9a8">It lives in your tray.</text>
+<rect x="254" y="20" width="218" height="160" rx="14" fill="#221620" stroke="#ffe8d2" stroke-opacity=".12"/>
+<circle cx="288" cy="56" r="16" fill="#e8894a"/><text x="288" y="62" text-anchor="middle" font-size="16" font-weight="700" fill="#1c0f06">2</text>
+<text x="272" y="108" font-size="19" font-weight="600" fill="#f3e9dc">Get a free account</text>
+<text x="272" y="136" font-size="14.5" fill="#cbb9a8">Sign up at Linphone,</text>
+<text x="272" y="157" font-size="14.5" fill="#cbb9a8">then on your phone.</text>
+<rect x="488" y="20" width="218" height="160" rx="14" fill="#221620" stroke="#ffe8d2" stroke-opacity=".12"/>
+<circle cx="522" cy="56" r="16" fill="#e8894a"/><text x="522" y="62" text-anchor="middle" font-size="16" font-weight="700" fill="#1c0f06">3</text>
+<text x="506" y="108" font-size="19" font-weight="600" fill="#f3e9dc">Sign in</text>
+<text x="506" y="136" font-size="14.5" fill="#cbb9a8">Same username and</text>
+<text x="506" y="157" font-size="14.5" fill="#cbb9a8">password as your phone.</text>
+<rect x="722" y="20" width="218" height="160" rx="14" fill="#221620" stroke="#ffe8d2" stroke-opacity=".12"/>
+<circle cx="756" cy="56" r="16" fill="#e8894a"/><text x="756" y="62" text-anchor="middle" font-size="16" font-weight="700" fill="#1c0f06">4</text>
+<text x="740" y="108" font-size="19" font-weight="600" fill="#f3e9dc">Connect Claude</text>
+<text x="740" y="136" font-size="14.5" fill="#cbb9a8">Press Connect, then</text>
+<text x="740" y="157" font-size="14.5" fill="#cbb9a8">start a new session.</text>
+</svg>

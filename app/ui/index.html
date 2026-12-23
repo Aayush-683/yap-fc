@@ -76,6 +76,7 @@
     font-weight: 500;
   }
   .panel .row { display: flex; align-items: center; gap: 14px; padding: 9px 14px; border-top: 1px solid var(--line); }
+  .panel .row[hidden] { display: none; }
   .panel .row .txt { flex: 1; min-width: 0; }
   .panel .row .txt b { display: block; font-weight: 500; }
   .panel .row .txt small { display: block; margin-top: 1px; color: var(--faint); font-size: 12px; }
@@ -96,6 +97,7 @@
   @keyframes sonar { from { opacity: .7; transform: scale(1); } to { opacity: 0; transform: scale(2.4); } }
   .status[data-state="busy"] .dot { background: var(--orange); animation: pulse 1.3s ease-in-out infinite; }
   .status[data-state="warn"] .dot { background: var(--bad); }
+  .status[data-state="hold"] .dot { background: #f2c14e; box-shadow: 0 0 0 4px rgba(242, 193, 78, .16); }
   @keyframes pulse { 50% { opacity: .35; transform: scale(.8); } }
 
   section { margin-bottom: 18px; }
@@ -178,6 +180,8 @@
   details.fold summary { padding: 11px 0; list-style: none; }
   details.fold summary:focus-visible { outline: none; }
   details.fold:has(summary:focus-visible) { border-color: rgba(232, 137, 74, .6); }
+  .hours { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; color: var(--muted); }
+  .hours input { height: 36px; padding: 0 10px; background: var(--field); color: var(--cream); border: 1px solid var(--line); border-radius: 10px; font: inherit; }
   .freq { display: grid; gap: 8px; margin-bottom: 16px; }
   .freq label { display: flex; align-items: flex-start; gap: 12px; padding: 11px 14px; border: 1px solid var(--line); border-radius: 14px; background: rgba(255, 238, 220, .04); cursor: pointer; transition: border-color .2s, background .2s; }
   .freq label:has(input:checked) { border-color: rgba(232, 137, 74, .6); background: rgba(255, 238, 220, .09); }
@@ -264,6 +268,13 @@
   .card .txt small { display: block; margin-top: 2px; color: var(--faint); font-size: 12px; }
 
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+  dialog { width: min(320px, 88vw); margin: 16px auto auto; padding: 18px; border: 1px solid var(--line); border-radius: 14px; background: var(--bg); color: inherit; }
+  dialog::backdrop { background: rgba(0, 0, 0, .6); }
+  dialog p { color: var(--muted); margin: 8px 0 14px; }
+  dialog p strong { color: var(--orange-hi); }
+  #enroll.primary:not(:disabled) { animation: nudge 2s ease-out infinite; }
+  @keyframes nudge { 0% { box-shadow: 0 6px 16px -8px rgba(0, 0, 0, .65), 0 0 0 0 rgba(232, 137, 74, .7); } 45%, 100% { box-shadow: 0 6px 16px -8px rgba(0, 0, 0, .65), 0 0 0 10px rgba(232, 137, 74, 0); } }
+  @media (prefers-reduced-motion: reduce) { #enroll { animation: none !important; } }
 </style>
 </head>
 <body>
@@ -300,7 +311,7 @@
       <input type="checkbox" id="barge_in"><span class="track"></span>
     </label>
     <label class="toggle">
-      <span class="txt"><b>Only my voice</b><small>Ignores other people talking nearby, once you've enrolled your voice on the main screen.</small></span>
+      <span class="txt"><b>Only my voice</b><small>Ignores other people talking nearby. Claude needs to learn your voice first.</small></span>
       <input type="checkbox" id="only_my_voice"><span class="track"></span>
     </label>
     <label class="toggle">
@@ -309,7 +320,7 @@
     </label>
   </section>
   <section>
-    <h2>Optional</h2>
+    <h2>App</h2>
     <label class="toggle">
       <span class="txt"><b>Start when I log in</b><small>Runs quietly in the tray so Claude can always reach you.</small></span>
       <input type="checkbox" id="autostart"><span class="track"></span>
@@ -318,6 +329,10 @@
       <span class="txt"><b>Count this install to flex on my website</b><small>Adds you to the user and call counts on aayushgoel.dev. Anonymous: never your name, number or conversations.</small></span>
       <input type="checkbox" id="count_me"><span class="track"></span>
     </label>
+    <div class="toggle">
+      <span class="txt"><b>Claude Code</b><small id="reconnect-sub"></small></span>
+      <button class="ghost small" id="reconnect" type="button">Reconnect</button>
+    </div>
   </section>
   </div>
   <section>
@@ -366,16 +381,16 @@
     <div class="status" id="statusbox" data-state="busy" role="status" aria-live="polite">
       <i class="dot"></i><span id="status">Starting...</span><button id="test" class="primary small" type="button" disabled>Try calling me</button>
     </div>
-    <div class="row" id="pause-card">
-      <span class="txt"><b id="pause-title">Calls are on</b><small id="pause-sub"></small></span>
-      <button class="ghost small" id="pause" type="button">Pause</button>
-    </div>
     <div class="row" id="cc-card">
       <span class="txt"><b id="cc-title">Connect Claude Code</b><small id="cc-sub">Lets Claude phone you. Start a new session after.</small></span>
       <button class="primary small" id="connect" type="button">Connect</button>
     </div>
+    <div class="row" id="pause-card">
+      <span class="txt"><b id="pause-title">Calls are on</b><small id="pause-sub"></small></span>
+      <button class="ghost small" id="pause" type="button">Pause</button>
+    </div>
     <div class="row" id="voice-card">
-      <span class="txt"><b id="vc-title">Teach Claude your voice</b><small id="vc-sub">Noisy room? Claude phones you, you talk for ten seconds, and other voices are ignored from then on.</small></span>
+      <span class="txt"><b id="vc-title">Noisy room? Make Claude hear only you.</b><small id="vc-sub">Teach it your voice once, in about a minute. Colleagues, TV and chatter get tuned out.</small></span>
       <button class="primary small" id="enroll" type="button">Enroll</button>
     </div>
   </div>
@@ -386,6 +401,13 @@
       <span class="txt"><b>When it needs your approval</b><small>In manual mode, a stuck permission prompt rings you. Say yes to approve or no to deny. Say anything else, like "what is this command?", and Claude stays on the line to talk it through.</small></span>
       <input type="checkbox" id="perm_call"><span class="track"></span>
     </label>
+    <label class="toggle">
+      <span class="txt"><b>Quiet hours</b><small>No calls in this window. Claude leaves a text instead.</small></span>
+      <input type="checkbox" id="quiet_hours"><span class="track"></span>
+    </label>
+    <div class="hours">
+      <input type="time" id="quiet_from" aria-label="Quiet hours start"><span>to</span><input type="time" id="quiet_to" aria-label="Quiet hours end">
+    </div>
     <h3 class="sub">Otherwise, how often?</h3>
     <div class="freq" role="radiogroup" aria-label="How often Claude calls">
       <label><input type="radio" name="call_policy" value="balanced"><span class="txt"><b>Balanced <span class="tag">Default</span></b><small>Decisions only you can make, and long jobs when they finish.</small></span></label>
@@ -436,16 +458,23 @@
   </div>
 </footer>
 
+<dialog id="voice-ask" aria-labelledby="va-title">
+  <form method="dialog">
+    <b id="va-title">Claude will call you to learn your voice</b>
+    <p>Move to a <strong>quiet room</strong> first, so your voice is captured cleanly. You'll repeat a few words and sentences, then talk for ten seconds. About a minute.</p>
+    <div class="btns"><button class="primary small" value="call">Call me</button><button class="ghost small" value="">Not now</button></div>
+  </form>
+</dialog>
 <script>
 // opened in a plain browser (design preview): fake backend. Add ?login to see the sign-in screen.
 const invoke = window.__TAURI__ ? window.__TAURI__.core.invoke : async (c) => ({
-  get_settings: { settings: { user: "your-username", domain: "sip.linphone.org", callee: "", display_name: "Claude", voice: 18, wide: true, barge_in: true, soft: true, autostart: true, models_dir: "", pronunciations: "", call_policy: "balanced", perm_call: true, only_my_voice: true }, enrolled: false, has_password: !location.search.includes("login"), connected: location.search.includes("connected"), version: "0.1.0", status: "Ready. Claude can call you.", voices: [["am_puck (default, playful)", 18], ["am_adam", 11], ["am_echo", 12], ["am_eric", 13], ["am_fenrir", 14], ["am_liam", 15], ["am_michael", 16], ["am_onyx", 17], ["af_heart", 3], ["af_bella", 2], ["bm_daniel", 24], ["bm_george", 26]] },
+  get_settings: { settings: { user: "your-username", domain: "sip.linphone.org", callee: "", display_name: "Claude", voice: 18, wide: true, barge_in: true, soft: true, autostart: true, models_dir: "", pronunciations: "", call_policy: "balanced", quiet_hours: false, quiet_from: "22:00", quiet_to: "08:00", perm_call: true, only_my_voice: true }, enrolled: false, has_password: !location.search.includes("login"), connected: location.search.includes("connected"), version: "0.1.0", status: "Ready. Claude can call you.", voices: [["am_puck (default, playful)", 18], ["am_adam", 11], ["am_echo", 12], ["am_eric", 13], ["am_fenrir", 14], ["am_liam", 15], ["am_michael", 16], ["am_onyx", 17], ["af_heart", 3], ["af_bella", 2], ["bm_daniel", 24], ["bm_george", 26]] },
 }[c] ?? null);
 const $ = (id) => document.getElementById(id);
-const textIds = ["user", "domain", "callee", "display_name", "models_dir", "pronunciations"];
-const boolIds = ["wide", "barge_in", "soft", "autostart", "only_my_voice", "count_me", "perm_call"];
+const textIds = ["user", "domain", "callee", "display_name", "models_dir", "pronunciations", "quiet_from", "quiet_to"];
+const boolIds = ["wide", "barge_in", "soft", "autostart", "only_my_voice", "count_me", "perm_call", "quiet_hours"];
 let loaded = false, routed = false, hasPw = false, calling = false;
-let voices = [], playing = 0, waiting = 0;
+let voices = [], playing = 0, waiting = 0, enrolled = false;
 
 let fade = 0;
 function say(text, kind, ms) {
@@ -518,30 +547,42 @@ $("voices").onclick = (e) => {
 
 async function refresh() {
   const v = await invoke("get_settings");
+  enrolled = v.enrolled;
   const ready = /^ready/i.test(v.status);
   $("status").textContent = ready && !v.connected ? "Ready, but Claude Code isn't connected yet." : v.status;
   const cc = $("cc-card");
-  cc.classList.toggle("done", v.connected);
-  $("cc-title").textContent = v.connected ? "Claude Code connected" : "Connect Claude Code";
-  $("cc-sub").textContent = v.connected ? "" : "Lets Claude phone you. Start a new session after.";
-  $("connect").textContent = v.connected ? "Reconnect" : "Connect";
-  $("connect").className = v.connected ? "ghost small" : "primary small"; // the one primary only while it is the next step
+  cc.hidden = v.connected; // only while it needs doing; Reconnect lives in Settings
+  $("reconnect-sub").textContent = v.connected ? "Connected. Press this if Claude stops calling." : "Lets Claude phone you.";
+  $("reconnect").textContent = v.connected ? "Reconnect" : "Connect";
+  // one orange button at a time: the next thing to do
+  const next = !v.connected ? "connect" : !v.enrolled && ready ? "enroll" : "test";
+  $("test").className = next === "test" ? "primary small" : "ghost small";
   $("voice-card").hidden = !ready;
   $("voice-card").classList.toggle("done", v.enrolled);
-  $("vc-title").textContent = v.enrolled ? "Your voice is enrolled" : "Teach Claude your voice";
-  $("vc-sub").textContent = v.enrolled ? "" : "Noisy room? Claude phones you, you talk for ten seconds, and other voices are ignored from then on.";
-  $("enroll").textContent = v.enrolled ? "Re-enroll" : "Enroll";
-  $("enroll").className = v.enrolled ? "ghost small" : "primary small";
+  $("vc-title").textContent = v.enrolled ? "Your voice is enrolled" : "Noisy room? Make Claude hear only you.";
+  $("vc-sub").textContent = v.enrolled ? "" : "Teach it your voice once, in about a minute. Colleagues, TV and chatter get tuned out.";
+  $("enroll").textContent = v.enrolled ? "Re-enroll" : "Teach it";
+  $("enroll").className = next === "enroll" ? "primary small" : "ghost small";
   $("pause-card").classList.toggle("done", !v.paused);
-  $("pause-title").textContent = v.paused ? "Calls are paused" : "Calls are on";
-  $("pause-sub").textContent = v.paused ? "Claude can't phone you until you resume." : "";
+  const hushed = v.quiet && !v.paused; // quiet hours decide on their own: pausing on top means nothing
+  $("pause-title").textContent = v.paused ? "Calls are paused" : hushed ? "Quiet hours are on" : "Calls are on";
+  $("pause-sub").textContent = v.paused ? "Claude can't phone you until you resume." : hushed ? "Turn them off below to get calls now." : "";
   $("pause").textContent = v.paused ? "Resume" : "Pause";
+  $("pause").disabled = hushed;
+  $("pause-card").title = hushed ? "Turn off quiet hours to enable calling and pausing." : "";
   $("ver").textContent = "yap-fc v" + v.version;
   $("upd-card").hidden = !v.update;
   if (v.update) $("upd-title").textContent = "Update available: v" + v.update;
   const pct = /^downloading.*?(\d+)%/i.exec(v.status);
   if (pct) $("statusbox").style.setProperty("--p", pct[1]); else $("statusbox").style.removeProperty("--p");
   $("statusbox").dataset.state = ready && v.connected ? "ok" : /^(loading|starting|downloading)/i.test(v.status) ? "busy" : "warn";
+  // never "Claude can call you" while it can't
+  if (ready && v.connected && (v.paused || v.quiet)) {
+    const [h, m] = v.settings.quiet_to.split(":");
+    const until = new Date(2000, 0, 1, h, m).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    $("statusbox").dataset.state = "hold";
+    $("status").textContent = v.paused ? "Calls are paused." : "Quiet hours. No calls until " + until + ".";
+  }
   if (!calling) $("test").disabled = !ready;
   if (loaded) return;
   loaded = true;
@@ -551,6 +592,7 @@ async function refresh() {
   pron = parsePron($("pronunciations").value);
   renderPron();
   boolIds.forEach((k) => ($(k).checked = s[k]));
+  $("only_my_voice").checked = s.only_my_voice && v.enrolled; // on without a voice print would do nothing
   (document.querySelector('input[name=call_policy][value="' + s.call_policy + '"]') || document.querySelector('input[name=call_policy][value="balanced"]')).checked = true;
   voices = v.voices;
   pickVoice(s.voice);
@@ -589,14 +631,15 @@ $("signin").onclick = async () => {
 $("back").onclick = () => go("main");
 $("edit-account").onclick = () => go("login", true);
 $("pause").onclick = async () => { await invoke("toggle_calls"); await refresh(); };
-$("connect").onclick = async () => {
-  $("connect").disabled = true;
+$("connect").onclick = $("reconnect").onclick = async (e) => {
+  const b = e.currentTarget;
+  b.disabled = true;
   say("Connecting...", "wait");
   try {
-    say((await invoke("connect_claude")) || "Connected.", "ok");
+    say(((await invoke("connect_claude")) || "Connected.") + " Start a new Claude Code session.", "ok", 8000);
     await refresh();
-  } catch (e) { say(String(e), "bad"); }
-  $("connect").disabled = false;
+  } catch (err) { say(String(err), "bad"); }
+  b.disabled = false;
 };
 // pronunciations: rows in the UI, "word = how it sounds" lines in settings
 let pron = [], pronAudio = null, pronBtn = null;
@@ -707,16 +750,27 @@ $("save").onclick = async () => {
   try { await persist(); say("Saved.", "ok"); } catch (e) { say("Could not save: " + e, "bad"); }
   $("save").disabled = false;
 };
-$("enroll").onclick = async () => {
+// the button and the "Only my voice" toggle both explain the call before the phone rings
+function askVoice() { $("voice-ask").returnValue = ""; $("voice-ask").showModal(); }
+$("enroll").onclick = askVoice;
+async function enrollNow() {
   const b = $("enroll");
   b.disabled = true;
   b.textContent = "Calling...";
-  say("Calling your phone. Answer, then keep talking for ten seconds.", "wait");
-  try { say(await invoke("enroll_voice"), "ok"); }
-  catch (e) { say(String(e), "bad"); }
+  say("Calling your phone. Answer, then repeat each phrase after Claude, and talk a little at the end.", "wait");
+  try { say(await invoke("enroll_voice"), "ok"); $("only_my_voice").checked = true; }
+  catch (e) { say(String(e), "bad"); $("only_my_voice").checked &&= enrolled; }
   b.disabled = false;
   refresh();
-};
+}
+// "Only my voice" does nothing without a voice print: ask for one the moment it is switched on
+$("only_my_voice").addEventListener("change", (e) => {
+  if (e.target.checked && !enrolled) askVoice();
+});
+$("voice-ask").addEventListener("close", () => {
+  if ($("voice-ask").returnValue === "call") enrollNow();
+  else if (!enrolled) $("only_my_voice").checked = false;
+});
 $("test").onclick = async () => {
   calling = true;
   $("test").disabled = true;

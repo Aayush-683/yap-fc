@@ -6,6 +6,7 @@
 //!   GET  /status
 //! Every request needs header `x-yapfc-token`. Replies are plain text:
 //! `User replied: "..."`, `[SILENCE]`, `[NO ANSWER]`, `[CALL ENDED]`.
+use crate::speech::Voice;
 use crate::call::{prerender, Call, SipConfig, Speech};
 use anyhow::Result;
 use axum::extract::State;
@@ -29,6 +30,7 @@ pub struct App {
     cur_call: AtomicU64,             // bumped by every successful dial
     timed_out: AtomicBool,           // the daemon hung up after long dead air
     pub paused: AtomicBool,    // the tray's Pause: no new calls while set
+    pub quiet: AtomicBool,     // inside the user's quiet hours, set by the tray app
     pub perm_call: AtomicBool, // the "call me for permissions" setting: the PermissionRequest hook may ring
     pub policy: std::sync::RwLock<String>, // how often Claude may call: balanced | all | questions | long | updates
     pub wire: std::sync::RwLock<Option<crate::codec::Wire>>, // codec of the latest call
@@ -61,7 +63,7 @@ impl App {
     }
 
     pub fn new(cfg: SipConfig, speech: Arc<Speech>, token: String) -> Arc<Self> {
-        let app = Arc::new(Self { cfg: std::sync::RwLock::new(cfg), speech, token, call: Mutex::new(None), gen: AtomicU64::new(0), polls: Default::default(), owner: Default::default(), cur_call: AtomicU64::new(0), timed_out: AtomicBool::new(false), paused: AtomicBool::new(false), perm_call: AtomicBool::new(true), policy: std::sync::RwLock::new("balanced".into()), wire: Default::default(), update: Default::default(), installer: Default::default(), notifier: Default::default(), on_call: Default::default(), fillers: Default::default(), acked: AtomicBool::new(false), last_loss: Default::default(), pending: Default::default(), owner_pid: Default::default(), perm_anc: Default::default(), perm_ask: Default::default(), perm_yes: AtomicBool::new(false), perm_conv: AtomicBool::new(false) });
+        let app = Arc::new(Self { cfg: std::sync::RwLock::new(cfg), speech, token, call: Mutex::new(None), gen: AtomicU64::new(0), polls: Default::default(), owner: Default::default(), cur_call: AtomicU64::new(0), timed_out: AtomicBool::new(false), paused: AtomicBool::new(false), quiet: AtomicBool::new(false), perm_call: AtomicBool::new(true), policy: std::sync::RwLock::new("balanced".into()), wire: Default::default(), update: Default::default(), installer: Default::default(), notifier: Default::default(), on_call: Default::default(), fillers: Default::default(), acked: AtomicBool::new(false), last_loss: Default::default(), pending: Default::default(), owner_pid: Default::default(), perm_anc: Default::default(), perm_ask: Default::default(), perm_yes: AtomicBool::new(false), perm_conv: AtomicBool::new(false) });
         let a = app.clone();
         std::thread::spawn(move || {
             render_fillers(&a);
@@ -69,8 +71,9 @@ impl App {
         app
     }
 
-    /// Rings the user, records ~10 s of their speech and returns its voice print (they are then the primary speaker).
-    pub async fn enroll(self: &Arc<Self>) -> Result<Vec<f32>, String> {
+    /// Rings the user, has them repeat a few words and sentences, and returns their voice prints
+    /// (they are then the primary speaker).
+    pub async fn enroll(self: &Arc<Self>) -> Result<Voice, String> {
         self.gen.fetch_add(1, SeqCst);
         let slot = self.call.lock().await;
         if slot.is_some() {
@@ -78,22 +81,51 @@ impl App {
         }
         let cfg = self.cfg.read().unwrap().clone();
         let mut call = Call::dial(&cfg, self.speech.clone()).await.map_err(|e| e.to_string())?;
-        let got = async {
-            call.say("Hi, it's Claude. I'm learning your voice so I can ignore other people nearby. Please keep talking for about ten seconds, like telling me about your day.").await.map_err(|e| e.to_string())?;
-            let audio = call.capture(10.0, Duration::from_secs(40)).await.map_err(|e| e.to_string())?;
-            if audio.len() < 16_000 * 4 {
-                return Err("I didn't hear enough speech. Try again somewhere quieter.".to_string());
-            }
-            let sp = self.speech.clone();
-            tokio::task::spawn_blocking(move || sp.stt.lock().unwrap().embed(&audio))
-                .await
-                .map_err(|e| e.to_string())?
-                .ok_or_else(|| "The speaker model isn't installed yet.".to_string())
-        }
-        .await;
+        call.no_barge = true; // the old print, or their own repeat, must not cut a prompt off
+        let got = self.learn_voice(&mut call).await;
         let _ = call.say(if got.is_ok() { "Got it, thanks. Bye!" } else { "Sorry, that didn't work. Bye!" }).await;
         call.hangup().await;
         got
+    }
+
+    async fn learn_voice(&self, call: &mut Call) -> Result<Voice, String> {
+        const WORDS: [&str; 5] = ["Stop.", "Wait.", "Yes.", "No.", "Hold on."];
+        const SENTENCES: [&str; 3] = [
+            "Go ahead and run the tests again.",
+            "Actually, wait a second, I want to change that.",
+            "That looks good to me, you can send it now.",
+        ];
+        let err = |e: anyhow::Error| e.to_string();
+        call.say("Hi, it's Claude. I'm learning your voice so I can ignore other people nearby. Repeat each thing after me.").await.map_err(err)?;
+        let (mut words, mut sentences) = (Vec::new(), Vec::new());
+        for (phrase, short) in WORDS.map(|p| (p, true)).into_iter().chain(SENTENCES.map(|p| (p, false))) {
+            let mut heard = Vec::new();
+            for line in [phrase.to_string(), format!("I didn't catch that. {phrase}")] {
+                call.say(&line).await.map_err(err)?;
+                heard = call.capture(if short { 0.1 } else { 1.5 }, Duration::from_secs(if short { 6 } else { 12 })).await.map_err(err)?;
+                if !heard.is_empty() {
+                    break;
+                }
+            }
+            if heard.is_empty() {
+                return Err("I didn't hear you. Try again somewhere quieter.".into());
+            }
+            if short { &mut words } else { &mut sentences }.extend(heard);
+        }
+        // free talk makes the strongest print: repeated phrases alone scored lower than one long sample
+        call.say("Last one. Talk for about ten seconds, anything you like, such as your day.").await.map_err(err)?;
+        let free = call.capture(10.0, Duration::from_secs(40)).await.map_err(err)?;
+        if free.len() < 16_000 * 4 {
+            return Err("I didn't hear enough speech. Try again somewhere quieter.".into());
+        }
+        let sp = self.speech.clone();
+        tokio::task::spawn_blocking(move || {
+            let stt = sp.stt.lock().unwrap();
+            [words, sentences, free].iter().map(|a| stt.embed(a)).collect::<Option<Voice>>()
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "Couldn't build your voice print. Is the speaker model installed?".to_string())
     }
 
     /// The app's "test call": speak, hear one reply, say goodbye and hang up.
@@ -486,6 +518,9 @@ async fn call_start(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req
     if app.paused.load(SeqCst) {
         return Ok("[PAUSED] the user paused calls from the tray. Do not retry; leave a text update and wait.".into());
     }
+    if app.quiet.load(SeqCst) {
+        return Ok("[PAUSED] it is the user's quiet hours. Do not retry; leave a text update and wait.".into());
+    }
     let policy = app.policy.read().unwrap().clone();
     if !policy_allows(&policy, &r.kind) {
         return Ok(format!("[SKIPPED] the user's call setting ({policy}) does not allow a {} call. Do not ring: leave it as text in chat.", r.kind));
@@ -828,12 +863,12 @@ fn owned_call(app: &App, anc: &[u32]) -> bool {
 }
 
 /// The PermissionRequest hook's call: asks the user about a tool approval and returns `allow`, `deny`, `ask`
-/// ("ask" = leave it to the normal terminal prompt: setting off, paused, busy line, no answer) or
+/// ("ask" = leave it to the normal terminal prompt: setting off, paused, quiet hours, busy line, no answer) or
 /// `deny\n<what they said>`: they answered with something other than a plain yes/no, so the line stays open and
 /// the agent talks to them with converse (or hangs up with call_end).
 async fn permission(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>) -> Res {
     authed(&app, &h)?;
-    if !app.perm_call.load(SeqCst) || app.paused.load(SeqCst) {
+    if !app.perm_call.load(SeqCst) || app.paused.load(SeqCst) || app.quiet.load(SeqCst) {
         return Ok("ask".into());
     }
     // the phone tools themselves (converse, say, call_end): approving them in the terminal would stall the call

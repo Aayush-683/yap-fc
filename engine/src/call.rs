@@ -50,11 +50,32 @@ fn unfinished(text: &str) -> bool {
     !ended && DANGLING.contains(&last.to_lowercase().as_str())
 }
 
-const PICKUP_GRACE: Duration = Duration::from_millis(1500); // after the phone answers, before our first word
+const PICKUP_GRACE: Duration = Duration::from_millis(750); // after the phone answers, before our first word
 const BARGE_WINDOWS: u32 = 12; // 12 x 32 ms of speech over our own voice = barge-in
+// With a saved voice: this many loud windows of the last 12, not a consecutive run. The detector switches on
+// ~150 ms into a sound, so counting only its windows never reaches a lone "stop". The voice check guards it.
+const BARGE_LOUD_VERIFIED: usize = 8;
 const BARGE_HIST: usize = 20; // keep ~640 ms so the start of their sentence is not lost
 const BARGE_MIN_RMS: f32 = 0.008;
 const BARGE_GRACE: Duration = Duration::from_millis(1000); // the first second of every line of ours cannot be barged into
+
+// With an enrolled voice, talking over us only counts once it sounds like them: checked at 0.8 s of
+// speech, again at 1.2 and 1.6 s. Short clips score low, hence a floor under the 0.4 used for full turns.
+const BARGE_SPK_MIN: f32 = 0.25;
+const BARGE_SPK_MIN_SHORT: f32 = 0.15; // under 0.8 s (a quick "stop"): others scored 0.11 at most
+const BARGE_CHECK_FIRST: usize = 12_800;
+const BARGE_CHECK_STEP: usize = 6_400;
+const BARGE_CHECK_LAST: usize = 25_600;
+const BARGE_GAP: u32 = 10; // this many quiet windows (~320 ms): they stopped, check what there is
+
+/// Someone is talking over us, not yet known to be the user.
+struct Candidate {
+    audio: Vec<f32>,  // everything since they started, handed to `carry`
+    voiced: Vec<f32>, // speech only, for the voice check
+    quiet: u32,
+    next: usize, // check once `voiced` is this long
+    check: Option<std::sync::mpsc::Receiver<bool>>,
+}
 
 /// Detects the user talking while we are speaking.
 struct Barge {
@@ -62,11 +83,70 @@ struct Barge {
     buf: Vec<f32>,
     hist: VecDeque<Vec<f32>>,
     run: u32,
+    verify: bool,
+    cand: Option<Candidate>,
+    early: Vec<f32>, // what they said while our line was still rendering: never triggers, never dropped
+    heard: Vec<f32>, // everything the detector was fed, for the YAPFC_DUMP=1 recording
 }
 
 impl Barge {
-    fn new(m: &Models) -> Result<Self> {
-        Ok(Self { vad: new_vad(m)?, buf: Vec::new(), hist: VecDeque::new(), run: 0 })
+    fn new(m: &Models, verify: bool) -> Result<Self> {
+        Ok(Self { vad: new_vad(m)?, buf: Vec::new(), hist: VecDeque::new(), run: 0, verify, cand: None, early: Vec::new(), heard: Vec::new() })
+    }
+
+    /// Takes one 512-sample window; returns the audio so far once the user has talked over us.
+    fn push(&mut self, w: Vec<f32>, speech: bool, speaker: &Arc<Speech>) -> Option<Vec<f32>> {
+        self.hist.push_back(w.clone());
+        if self.hist.len() > BARGE_HIST {
+            self.hist.pop_front();
+        }
+        let Some(c) = self.cand.as_mut() else {
+            self.run = if speech { self.run + 1 } else { 0 };
+            let n = BARGE_WINDOWS as usize;
+            let loud = |w: &&Vec<f32>| (w.iter().map(|v| v * v).sum::<f32>() / 512.0).sqrt() > BARGE_MIN_RMS;
+            let fire = if self.verify { speech && self.hist.iter().rev().take(n).filter(loud).count() >= BARGE_LOUD_VERIFIED } else { self.run >= BARGE_WINDOWS };
+            if !fire {
+                return None;
+            }
+            let audio: Vec<f32> = self.hist.iter().flatten().copied().collect();
+            if !self.verify {
+                return Some(audio);
+            }
+            let voiced = audio[audio.len().saturating_sub(512 * n)..].to_vec();
+            self.cand = Some(Candidate { audio, voiced, quiet: 0, next: BARGE_CHECK_FIRST, check: None });
+            return None;
+        };
+        c.audio.extend_from_slice(&w);
+        if speech {
+            c.voiced.extend_from_slice(&w);
+            c.quiet = 0;
+        } else {
+            c.quiet += 1;
+        }
+        let verdict = c.check.as_ref().and_then(|r| r.try_recv().ok());
+        match verdict {
+            Some(true) => return self.cand.take().map(|c| c.audio),
+            // not them (or not yet sure): wait for more speech, then give up on this stretch
+            Some(false) => {
+                c.check = None;
+                if c.quiet >= BARGE_GAP || c.next >= BARGE_CHECK_LAST {
+                    (self.cand, self.run) = (None, 0);
+                    self.hist.clear(); // or the same loud windows fire again at once
+                    return None;
+                }
+                c.next += BARGE_CHECK_STEP;
+            }
+            None => {}
+        }
+        if c.check.is_none() && (c.voiced.len() >= c.next || c.quiet == BARGE_GAP / 2 || c.quiet >= BARGE_GAP) {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (sp, audio) = (speaker.clone(), c.voiced.clone());
+            let min = if audio.len() < BARGE_CHECK_FIRST { BARGE_SPK_MIN_SHORT } else { BARGE_SPK_MIN };
+            // off the audio loop: the model is slow and Whisper may be holding the lock
+            tokio::task::spawn_blocking(move || tx.send(sp.stt.lock().unwrap().is_primary(&audio, min)));
+            c.check = Some(rx);
+        }
+        None
     }
 }
 
@@ -120,6 +200,10 @@ pub struct Call {
     speech: Arc<Speech>,
     /// True when the last `say` was cut off by the user talking over it.
     pub interrupted: bool,
+    /// Set by a cut-in that passed the voice check: the next `listen` trusts that turn.
+    trusted: bool,
+    /// Lines play to the end, whatever is heard (voice enrollment).
+    pub no_barge: bool,
     /// True when the user spoke while nobody was listening (the agent was thinking); that audio is in `carry`.
     pub spoke_in_gap: bool,
     /// True when the last `listen` ended on what looks like an unfinished sentence.
@@ -412,7 +496,7 @@ impl Call {
             }
         });
 
-        let mut call = Call { pc, dialog, token, out, muted, ended, voice, inbound, wire, via, udp_fallback: false, local_ip: local_ip.to_string(), speech, interrupted: false, spoke_in_gap: false, unfinished: false, carry: Vec::new(), watch_buf: Vec::new(), watch_since: 0, pre: None, _timers: crate::perf::fast_timers() };
+        let mut call = Call { pc, dialog, token, out, muted, ended, voice, inbound, wire, via, udp_fallback: false, local_ip: local_ip.to_string(), speech, interrupted: false, trusted: false, no_barge: false, spoke_in_gap: false, unfinished: false, carry: Vec::new(), watch_buf: Vec::new(), watch_since: 0, pre: None, _timers: crate::perf::fast_timers() };
         // pickup grace: the user is still putting the phone to their ear, so what the mic hears now (rustling,
         // "hello?") is not for us. Speak and listen only after it, and throw it away so it cannot barge in.
         tokio::time::sleep(PICKUP_GRACE).await;
@@ -441,14 +525,14 @@ impl Call {
                     b.vad.pop();
                 }
                 let rms = (w.iter().map(|v| v * v).sum::<f32>() / 512.0).sqrt();
-                b.hist.push_back(w);
-                if b.hist.len() > BARGE_HIST {
-                    b.hist.pop_front();
-                }
                 // energy gate: echo of our own voice that the phone's AEC missed is faint
-                b.run = if b.vad.detected() && rms > BARGE_MIN_RMS { b.run + 1 } else { 0 };
-                if b.run >= BARGE_WINDOWS {
-                    let heard: Vec<f32> = b.hist.iter().flatten().copied().chain(b.buf.drain(..)).collect();
+                let speech = b.vad.detected() && rms > BARGE_MIN_RMS;
+                if std::env::var("YAPFC_DUMP").as_deref() == Ok("1") {
+                    b.heard.extend_from_slice(&w);
+                }
+                if let Some(mut heard) = b.push(w, speech, &self.speech) {
+                    heard.append(&mut b.buf);
+                    self.carry.append(&mut b.early); // said before our line started playing
                     self.carry.extend(heard); // after anything already kept from the gap
                     self.out.lock().unwrap().clear();
                     return true;
@@ -462,10 +546,17 @@ impl Call {
     /// a cough, rustle or "uh-huh" right as Claude starts talking must not cut the line off.
     fn poll_barge_after(&mut self, b: &mut Barge, grace_until: Instant) -> bool {
         if Instant::now() < grace_until {
-            while self.inbound.try_recv().is_ok() {}
+            // not released yet (the clock has not started): they are talking, not reacting to our voice
+            let rendering = grace_until > Instant::now() + BARGE_GRACE;
+            while let Ok(f) = self.inbound.try_recv() {
+                if rendering && b.early.len() < 16_000 * 30 {
+                    b.early.extend(f);
+                }
+            }
             b.buf.clear();
             b.hist.clear();
             b.run = 0;
+            b.cand = None;
             return false;
         }
         self.poll_barge(b)
@@ -481,19 +572,7 @@ impl Call {
         if audio.len() < 512 * BARGE_WINDOWS as usize {
             return Ok(());
         }
-        let vad = new_vad(&self.speech.models)?;
-        let mut run = 0u32;
-        let mut spoke = false;
-        for w in audio.chunks_exact(512) {
-            vad.accept_waveform(w);
-            while vad.front().is_some() {
-                vad.pop();
-            }
-            let rms = (w.iter().map(|v| v * v).sum::<f32>() / 512.0).sqrt();
-            run = if vad.detected() && rms > BARGE_MIN_RMS { run + 1 } else { 0 };
-            spoke |= run >= BARGE_WINDOWS;
-        }
-        if spoke {
+        if self.has_speech(&audio)? {
             let keep = 16_000 * 45; // the last 45 s
             let from = audio.len().saturating_sub(keep);
             self.carry.extend_from_slice(&audio[from..]);
@@ -501,6 +580,23 @@ impl Call {
             info!("kept {:.1}s of speech from while we were thinking", audio.len() as f32 / 16_000.0);
         }
         Ok(())
+    }
+
+    fn has_speech(&self, audio: &[f32]) -> Result<bool> {
+        let vad = new_vad(&self.speech.models)?;
+        let mut run = 0u32;
+        for w in audio.chunks_exact(512) {
+            vad.accept_waveform(w);
+            while vad.front().is_some() {
+                vad.pop();
+            }
+            let rms = (w.iter().map(|v| v * v).sum::<f32>() / 512.0).sqrt();
+            run = if vad.detected() && rms > BARGE_MIN_RMS { run + 1 } else { 0 };
+            if run >= BARGE_WINDOWS {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// A turn just ended: whatever was heard so far belongs to it, not to the background watcher.
@@ -546,9 +642,11 @@ impl Call {
     /// Speaks `text` (blocking until it has been played). The user can talk over it
     /// (barge-in, `self.interrupted`); `YAPFC_BARGE_IN=0` mutes the mic instead (half-duplex).
     pub async fn say(&mut self, text: &str) -> Result<()> {
-        let mut barge = if std::env::var("YAPFC_BARGE_IN").as_deref() == Ok("0") { None } else { Some(Barge::new(&self.speech.models)?) };
+        // a busy lock means Whisper is running: assume enrolled, the check itself passes everyone if not
+        let verify = self.speech.stt.try_lock().map_or(true, |s| s.has_primary());
+        let mut barge = if self.no_barge || std::env::var("YAPFC_BARGE_IN").as_deref() == Ok("0") { None } else { Some(Barge::new(&self.speech.models, verify)?) };
         self.muted.store(barge.is_none(), SeqCst);
-        self.interrupted = false;
+        (self.interrupted, self.trusted) = (false, false);
         self.stash_gap()?;
         let mut pre: Rendered = match self.pre.take() {
             Some((t, r)) if t == text => r,
@@ -644,11 +742,25 @@ impl Call {
         }
         if self.interrupted {
             info!("barge-in: user talked over us");
+            self.trusted = verify;
             self.muted.store(false, SeqCst);
             return Ok(());
         }
-        tokio::time::sleep(TAIL_MUTE).await;
-        while self.inbound.try_recv().is_ok() {} // drop anything captured while talking
+        // still unverified when our line ran out (a short "wait, stop"): keep it for `listen`, which
+        // voice-checks clips over 1.2 s, instead of dropping it
+        let early = barge.as_mut().map(|b| std::mem::take(&mut b.early)).unwrap_or_default();
+        if self.has_speech(&early)? {
+            info!("kept {:.1}s said while the line was rendering", early.len() as f32 / 16_000.0);
+            self.carry.extend(early);
+            self.spoke_in_gap = true;
+        }
+        match barge.and_then(|mut b| b.cand.take()) {
+            Some(c) => self.carry.extend(c.audio),
+            None => {
+                tokio::time::sleep(TAIL_MUTE).await;
+                while self.inbound.try_recv().is_ok() {} // drop anything captured while talking
+            }
+        }
         self.muted.store(false, SeqCst);
         Ok(())
     }
@@ -672,6 +784,7 @@ impl Call {
 
     /// Listens for one turn. `Ok(None)` = silence.
     pub async fn listen(&mut self) -> Result<Option<String>> {
+        let trusted = std::mem::take(&mut self.trusted);
         let vad = new_vad(&self.speech.models)?;
         let mut buf: Vec<f32> = std::mem::take(&mut self.carry); // what they said while interrupting
         let (start, mut speech_seen) = (Instant::now(), None::<Instant>);
@@ -718,12 +831,14 @@ impl Call {
                     if samples.len() >= CHUNK_SAMPLES {
                         frozen_len += samples.len();
                         let (sp, s) = (self.speech.clone(), std::mem::take(&mut samples));
-                        frozen.push(tokio::task::spawn_blocking(move || sp.stt.lock().unwrap().transcribe(&s)));
+                        frozen.push(tokio::task::spawn_blocking(move || sp.stt.lock().unwrap().transcribe_as(&s, trusted)));
                         (pre, pre_done, early) = (None, None, None);
                     } else if !tried && pre.as_ref().map_or(true, |(h, _)| h.is_finished()) {
                         // transcribe now, while we wait out the patience: if nothing more arrives the text is ready
                         let (sp, s) = (self.speech.clone(), samples.clone());
-                        pre = Some((tokio::task::spawn_blocking(move || sp.stt.lock().unwrap().transcribe(&s)), samples.len()));
+                        // the tail of a long turn is theirs too: it must not be judged harder than a whole turn
+                        let ok = trusted || frozen_len > 0;
+                        pre = Some((tokio::task::spawn_blocking(move || sp.stt.lock().unwrap().transcribe_as(&s, ok)), samples.len()));
                         pre_done = None;
                     }
                 } else if vad.detected() {
@@ -753,7 +868,8 @@ impl Call {
                         _ if samples.is_empty() => String::new(),
                         _ => {
                             let (sp, s) = (self.speech.clone(), samples.clone());
-                            tokio::task::spawn_blocking(move || sp.stt.lock().unwrap().transcribe(&s)).await?
+                            let ok = trusted || frozen_len > 0;
+                            tokio::task::spawn_blocking(move || sp.stt.lock().unwrap().transcribe_as(&s, ok)).await?
                         }
                     };
                     let text = join_chunks(&mut frozen_text, &mut frozen, &tail).await?;
@@ -796,7 +912,8 @@ impl Call {
             _ => {
                 let sp = self.speech.clone();
                 let t = Instant::now();
-                let tail = tokio::task::spawn_blocking(move || sp.stt.lock().unwrap().transcribe(&samples)).await?;
+                let ok = trusted || frozen_len > 0;
+                let tail = tokio::task::spawn_blocking(move || sp.stt.lock().unwrap().transcribe_as(&samples, ok)).await?;
                 let text = join_chunks(&mut frozen_text, &mut frozen, &tail).await?;
                 info!("stt {:?} -> {:?}", t.elapsed(), text);
                 text
@@ -829,6 +946,9 @@ impl Call {
         while let Some(seg) = vad.front() {
             out.extend_from_slice(seg.samples());
             vad.pop();
+        }
+        if std::env::var("YAPFC_DUMP").as_deref() == Ok("1") {
+            dump_wav(&out, 16_000, "enroll"); // doubles as a recorded test set
         }
         Ok(out)
     }
@@ -904,6 +1024,14 @@ fn ends_sentence(t: &str) -> bool {
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+impl Drop for Barge {
+    fn drop(&mut self) {
+        if !self.heard.is_empty() {
+            dump_wav(&self.heard, 16000, "barge"); // only filled under YAPFC_DUMP=1
+        }
+    }
 }
 
 /// Debug aid (`YAPFC_DUMP=1`): saves what the engine heard in a turn as a 16 kHz WAV.

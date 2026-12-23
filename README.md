@@ -20,10 +20,17 @@
 https://github.com/user-attachments/assets/460968dd-018b-4c70-84ae-5eba30eaa9d7
 
 <p align="center">
+  <img src="docs/features.png" width="820" alt="Hears only you, quiet hours, how often it calls, and voices">
+</p>
+
+<details>
+<summary><b>Main screen and settings</b></summary>
+<p align="center">
   <img src="docs/app.png" width="300" align="top" alt="yap-fc main screen">
   &nbsp;&nbsp;&nbsp;&nbsp;
   <img src="docs/settings.png" width="300" align="top" alt="yap-fc settings">
 </p>
+</details>
 
 **yap-fc** (Yet Another Phone-bridge For Claude) makes Claude Code phone you. Agents that run for an hour stop to ask a question and you're not at the screen. A notification is easy to miss. A phone call isn't.
 
@@ -61,12 +68,16 @@ It's a small Rust tray app plus an MCP server. Claude rings your phone over a **
 
 ## Install
 
+<p align="center">
+  <img src="docs/setup.svg" width="820" alt="Set up in 4 steps: install yap-fc, get a free account, sign in, connect Claude">
+</p>
+
 1. **Download** the installer from [Releases](https://github.com/Aayush-683/yap-fc/releases/latest): Windows `.exe` or `.msi`, macOS (Apple Silicon) `.dmg`, Linux `.AppImage` or `.deb`.
 2. **Make a free phone account** at [subscribe.linphone.org](https://subscribe.linphone.org/). Install the **Linphone** app on your phone and sign in. Allow its notifications and exempt it from battery saving.
 3. **Sign in to yap-fc** with the same SIP username and password. Leave the other fields at their defaults.
 4. **Press Try calling me.** Your phone rings. The first launch downloads about 550 MB of speech models, so give it a minute.
-5. **Press Enroll** (recommended), then talk for ten seconds so other voices nearby are ignored.
-6. **Press Connect to Claude Code** (needs the `claude` CLI) and start a **new** Claude Code session.
+5. **Press Teach it** (recommended): from a quiet room, repeat a few short phrases after Claude so other voices nearby are ignored.
+6. **Press Connect** under the status (needs the `claude` CLI) and start a **new** Claude Code session.
 
 yap-fc then lives in your tray and starts on login.
 
@@ -137,7 +148,7 @@ Also listed on [Glama](https://glama.ai/mcp/servers/Aayush-683/yap-fc) and the [
 - **The tray app** holds the SIP registration and the speech models. It only listens on `127.0.0.1`, behind a per-install token.
 - **Speech** runs through [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx): Whisper to listen, Kokoro to talk, Silero for voice detection, wespeaker to keep only your voice.
 
-Pause calls from the window or the tray icon. While paused, Claude leaves a text update instead of ringing.
+Pause calls from the window or the tray icon. While paused, Claude leaves a text update instead of ringing. You can also set quiet hours, which do the same on a daily schedule.
 
 <details>
 <summary><b>Build from source</b></summary>

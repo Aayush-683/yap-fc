@@ -52,6 +52,9 @@ struct Settings {
     perm_call: bool,     // phone me when Claude Code is stuck on a permission prompt
     only_my_voice: bool, // ignore other people's voices once the user has enrolled theirs
     count_me: bool,      // anonymous install + call counter on the author's site
+    quiet_hours: bool,   // no calls between quiet_from and quiet_to (local time, may cross midnight)
+    quiet_from: String,  // "HH:MM"
+    quiet_to: String,
 }
 
 impl Default for Settings {
@@ -72,6 +75,9 @@ impl Default for Settings {
             perm_call: true,
             only_my_voice: true,
             count_me: true,
+            quiet_hours: false,
+            quiet_from: "22:00".into(),
+            quiet_to: "08:00".into(),
         }
     }
 }
@@ -82,6 +88,7 @@ struct Shared {
     status: Mutex<String>,
     busy: std::sync::atomic::AtomicBool, // engine loading or running
     paused: std::sync::atomic::AtomicBool, // the tray's Pause
+    quiet: std::sync::atomic::AtomicBool,  // quiet hours are on right now
     updating: std::sync::atomic::AtomicBool, // an update is installing
     update: Mutex<Option<String>>, // version found by the last check, waiting for the user
     tray: Mutex<Option<TrayUi>>,
@@ -123,8 +130,8 @@ fn voiceprint_file() -> PathBuf {
     data_dir().join("voiceprint.json")
 }
 
-fn load_voiceprint() -> Option<Vec<f32>> {
-    std::fs::read_to_string(voiceprint_file()).ok().and_then(|t| serde_json::from_str(&t).ok())
+fn load_voiceprint() -> Option<yapfc_engine::speech::Voice> {
+    std::fs::read_to_string(voiceprint_file()).ok().and_then(|t| yapfc_engine::speech::parse_voice(&t))
 }
 
 fn load_settings() -> Settings {
@@ -209,6 +216,34 @@ fn apply(sh: &Shared, s: &Settings) {
             *app.cfg.write().unwrap() = c;
         }
     }
+    sync_quiet(sh);
+}
+
+/// `now` is inside [from, to), in minutes of the day; a window with from > to crosses midnight.
+fn in_quiet(now: u32, from: &str, to: &str) -> bool {
+    let mins = |t: &str| t.split_once(':').and_then(|(h, m)| Some(h.parse::<u32>().ok()? * 60 + m.parse::<u32>().ok()?));
+    let (Some(a), Some(b)) = (mins(from), mins(to)) else { return false };
+    if a <= b {
+        a <= now && now < b
+    } else {
+        now >= a || now < b
+    }
+}
+
+/// Re-checks the clock against the quiet hours and tells the engine and tray.
+fn sync_quiet(sh: &Shared) {
+    use chrono::Timelike;
+    let t = chrono::Local::now();
+    let on = {
+        let s = sh.settings.lock().unwrap();
+        s.quiet_hours && in_quiet(t.hour() * 60 + t.minute(), &s.quiet_from, &s.quiet_to)
+    };
+    if let Some(a) = sh.app.lock().unwrap().as_ref() {
+        a.quiet.store(on, SeqCst);
+    }
+    if sh.quiet.swap(on, SeqCst) != on {
+        refresh_tray(sh);
+    }
 }
 
 /// Tray icon, tooltip and menu from the engine status plus whether Claude Code is connected.
@@ -219,6 +254,8 @@ fn refresh_tray(sh: &Shared) {
     let connected = claude_connected();
     let (text, all_good) = if paused {
         ("Paused, Claude can't call you".to_string(), false)
+    } else if sh.quiet.load(SeqCst) {
+        ("Quiet hours, Claude can't call you".to_string(), false)
     } else if voice_ready && !connected {
         ("Ready, but Claude Code isn't connected yet".to_string(), false)
     } else {
@@ -337,6 +374,13 @@ fn start_engine(handle: AppHandle) {
         });
         apply(&sh, &s);
         set_status(&sh, "Ready. Claude can call you.");
+        let h = handle.clone();
+        tauri::async_runtime::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+                sync_quiet(&h.state::<Shared>());
+            }
+        });
         // once: a hidden tray app has no other way to ask the user for their voice
         let asked = data_dir().join("enroll_asked");
         if !voiceprint_file().exists() && !asked.exists() {
@@ -355,6 +399,7 @@ struct View {
     has_password: bool,
     status: String,
     paused: bool,
+    quiet: bool,
     connected: bool,
     version: String,
     update: Option<String>,
@@ -460,6 +505,7 @@ fn get_settings(handle: AppHandle, sh: State<Shared>) -> View {
         has_password: password().is_some(),
         status: sh.status.lock().unwrap().clone(),
         paused: sh.paused.load(SeqCst),
+        quiet: sh.quiet.load(SeqCst),
         connected: claude_connected(),
         version: handle.package_info().version.to_string(),
         update: sh.update.lock().unwrap().clone(),
@@ -500,13 +546,19 @@ async fn test_call(sh: State<'_, Shared>) -> Result<String, String> {
     })
 }
 
-/// Rings the user, learns their voice from ~10 s of speech and saves it; other voices are then ignored.
+/// Rings the user, learns their voice from a few repeated phrases and saves it; other voices are then ignored.
 #[tauri::command]
 async fn enroll_voice(sh: State<'_, Shared>) -> Result<String, String> {
     let app = sh.app.lock().unwrap().clone().ok_or("The voice is not loaded yet.")?;
     let print = app.enroll().await?;
     std::fs::write(voiceprint_file(), serde_json::to_string(&print).unwrap()).map_err(|e| e.to_string())?;
-    let s = sh.settings.lock().unwrap().clone();
+    // enrolling means they want it: switch the filter on, whatever the toggle said before
+    let s = {
+        let mut s = sh.settings.lock().unwrap();
+        s.only_my_voice = true;
+        s.clone()
+    };
+    std::fs::write(settings_file(), serde_json::to_string_pretty(&s).unwrap()).map_err(|e| e.to_string())?;
     apply(&sh, &s);
     Ok("Got your voice. Other voices will be ignored on calls.".into())
 }
@@ -675,7 +727,7 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
-        .manage(Shared { settings: Mutex::new(load_settings()), app: Mutex::new(None), status: Mutex::new(String::new()), busy: Default::default(), paused: Default::default(), updating: Default::default(), update: Default::default(), tray: Default::default() })
+        .manage(Shared { settings: Mutex::new(load_settings()), app: Mutex::new(None), status: Mutex::new(String::new()), busy: Default::default(), paused: Default::default(), quiet: Default::default(), updating: Default::default(), update: Default::default(), tray: Default::default() })
         .invoke_handler(tauri::generate_handler![get_settings, save_settings, test_call, toggle_calls, pick_folder, connect_claude, check_update, install_update, preview_voice, verify_account, enroll_voice, forget_voice])
         .setup(move |app| {
             // first launch: show the window (there is nothing to run yet) and turn start-on-login on
@@ -745,7 +797,8 @@ fn main() {
                     tokio::time::sleep(std::time::Duration::from_secs(3 * 3600)).await;
                 }
             });
-            apply(&sh, &sh.settings.lock().unwrap().clone());
+            let s = sh.settings.lock().unwrap().clone(); // not inline: apply locks settings again
+            apply(&sh, &s);
             set_status(&sh, "Starting...");
             start_engine(app.handle().clone());
             Ok(())
@@ -756,6 +809,15 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn quiet_window() {
+        let q = super::in_quiet;
+        assert!(q(13 * 60, "12:00", "14:00") && !q(14 * 60, "12:00", "14:00"));
+        assert!(q(22 * 60, "22:00", "08:00") && q(60, "22:00", "08:00"));
+        assert!(!q(8 * 60, "22:00", "08:00") && !q(12 * 60, "22:00", "08:00"));
+        assert!(!q(0, "09:00", "09:00") && !q(0, "", "08:00"));
+    }
+
     use super::same_path;
 
     #[test]
