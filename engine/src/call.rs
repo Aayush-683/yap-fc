@@ -782,6 +782,17 @@ impl Call {
         }
     }
 
+    /// A short "your turn" tone, returning once it has played and its echo is thrown away.
+    pub async fn beep(&mut self) {
+        let tone: Vec<f32> = (0..3200).map(|i| (i as f32 / 16_000.0 * 880.0 * std::f32::consts::TAU).sin() * 0.25).collect();
+        self.play_cached(&tone);
+        while !self.out.lock().unwrap().is_empty() && !self.is_ended() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await; // short: they answer fast
+        while self.inbound.try_recv().is_ok() {}
+    }
+
     /// Listens for one turn. `Ok(None)` = silence.
     pub async fn listen(&mut self) -> Result<Option<String>> {
         let trusted = std::mem::take(&mut self.trusted);

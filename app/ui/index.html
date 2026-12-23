@@ -461,7 +461,7 @@
 <dialog id="voice-ask" aria-labelledby="va-title">
   <form method="dialog">
     <b id="va-title">Claude will call you to learn your voice</b>
-    <p>Move to a <strong>quiet room</strong> first, so your voice is captured cleanly. You'll repeat a few words and sentences after Claude. About a minute.</p>
+    <p>Move to a <strong>quiet room</strong> first, so your voice is captured cleanly. Claude says a few words and sentences: repeat each one after the beep. About a minute.</p>
     <div class="btns"><button class="primary small" value="call">Call me</button><button class="ghost small" value="">Not now</button></div>
   </form>
 </dialog>
@@ -757,7 +757,7 @@ async function enrollNow() {
   const b = $("enroll");
   b.disabled = true;
   b.textContent = "Calling...";
-  say("Calling your phone. Answer, then repeat each phrase after Claude.", "wait");
+  say("Calling your phone. Answer, then repeat each phrase after the beep.", "wait");
   try { say(await invoke("enroll_voice"), "ok"); $("only_my_voice").checked = true; }
   catch (e) { say(String(e), "bad"); $("only_my_voice").checked &&= enrolled; }
   b.disabled = false;

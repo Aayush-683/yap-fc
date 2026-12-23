@@ -89,7 +89,7 @@ impl App {
     }
 
     async fn learn_voice(&self, call: &mut Call) -> Result<Voice, String> {
-        const WORDS: [&str; 5] = ["Stop.", "Wait.", "Yes.", "No.", "Hold on."];
+        const WORDS: [&str; 5] = ["Stop.", "Wait.", "Yes.", "No, thanks.", "Hold on."];
         const SENTENCES: [&str; 5] = [
             "Go ahead and run the tests again.",
             "Actually, wait a second, I want to change that.",
@@ -98,12 +98,13 @@ impl App {
             "I'm stepping out for a while, so call me when the whole thing is finished.",
         ];
         let err = |e: anyhow::Error| e.to_string();
-        call.say("Hi, it's Claude. I'm learning your voice so I can ignore other people nearby. Repeat each thing after me.").await.map_err(err)?;
+        call.say("Hi, it's Claude. I'm learning your voice so I can ignore other people nearby. After each beep, repeat what you just heard.").await.map_err(err)?;
         let (mut words, mut sentences) = (Vec::new(), Vec::new());
         for (phrase, short) in WORDS.map(|p| (p, true)).into_iter().chain(SENTENCES.map(|p| (p, false))) {
             let mut heard = Vec::new();
             for line in [phrase.to_string(), format!("I didn't catch that. {phrase}")] {
                 call.say(&line).await.map_err(err)?;
+                call.beep().await;
                 heard = call.capture(if short { 0.1 } else { 1.5 }, Duration::from_secs(if short { 6 } else { 12 })).await.map_err(err)?;
                 if !heard.is_empty() {
                     break;
