@@ -90,10 +90,12 @@ impl App {
 
     async fn learn_voice(&self, call: &mut Call) -> Result<Voice, String> {
         const WORDS: [&str; 5] = ["Stop.", "Wait.", "Yes.", "No.", "Hold on."];
-        const SENTENCES: [&str; 3] = [
+        const SENTENCES: [&str; 5] = [
             "Go ahead and run the tests again.",
             "Actually, wait a second, I want to change that.",
             "That looks good to me, you can send it now.",
+            "Before you push anything, tell me what changed and why it was needed.",
+            "I'm stepping out for a while, so call me when the whole thing is finished.",
         ];
         let err = |e: anyhow::Error| e.to_string();
         call.say("Hi, it's Claude. I'm learning your voice so I can ignore other people nearby. Repeat each thing after me.").await.map_err(err)?;
@@ -112,16 +114,10 @@ impl App {
             }
             if short { &mut words } else { &mut sentences }.extend(heard);
         }
-        // free talk makes the strongest print: repeated phrases alone scored lower than one long sample
-        call.say("Last one. Talk for about ten seconds, anything you like, such as your day.").await.map_err(err)?;
-        let free = call.capture(10.0, Duration::from_secs(40)).await.map_err(err)?;
-        if free.len() < 16_000 * 4 {
-            return Err("I didn't hear enough speech. Try again somewhere quieter.".into());
-        }
         let sp = self.speech.clone();
         tokio::task::spawn_blocking(move || {
             let stt = sp.stt.lock().unwrap();
-            [words, sentences, free].iter().map(|a| stt.embed(a)).collect::<Option<Voice>>()
+            [words, sentences].iter().map(|a| stt.embed(a)).collect::<Option<Voice>>()
         })
         .await
         .map_err(|e| e.to_string())?
