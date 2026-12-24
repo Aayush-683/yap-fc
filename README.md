@@ -12,92 +12,78 @@
 https://github.com/user-attachments/assets/460968dd-018b-4c70-84ae-5eba30eaa9d7
 
 <p align="center">
-  <sub>No video? <a href="https://aayushgoel.dev/assets/yap-fc-demo.mp4">Watch the 54 second demo</a></sub>
+  No video? <a href="https://aayushgoel.dev/assets/yap-fc-demo.mp4">Watch the 54 second demo</a>
 </p>
 
-Claude rings your phone over a **free SIP account**, talks it through with you, and goes back to work. **No API key, no cloud voice, no per-minute bill.**
+Claude rings your phone over a free SIP account, talks it through, and goes back to work. No API key, no per-minute bill.
+
+<details open>
+<summary><h2>Features</h2></summary>
+
+### Feels like a real call
+
+It waits while you think, stops when you talk over it, and answers fast.
+
+### Hears only you
+
+Enroll your voice once and a noisy office won't derail it.
+
+### Keeps work moving
+
+Approve permissions and answer Claude's questions by voice. Say "call me back when it's done" and it will.
+
+### Calls when you want
+
+Balanced, everything, only questions, only long tasks, or status updates.
 
 <details>
-<summary><b>Screenshots</b></summary>
+<summary>More features</summary>
 
-<p align="center">
-  <img src="docs/features.png" width="820" alt="Hears only you, quiet hours, how often it calls, and voices">
-</p>
+Yet Another Phone-bridge For Claude is a small Rust tray app plus an MCP server. Speech runs on your machine, so no audio leaves it.
 
-<p align="center">
-  <img src="docs/app.png" width="300" align="top" alt="yap-fc main screen">
-  &nbsp;&nbsp;&nbsp;&nbsp;
-  <img src="docs/settings.png" width="300" align="top" alt="yap-fc settings">
-</p>
+- Claude hears you even mid-job, through a small background watcher.
+
+- A short "one sec" keeps the line alive while Claude digs.
+
+- HD voice (16 kHz, G.722) when your SIP app supports it.
+
+- 12 voices with live preview, and a pronunciation list (`kubectl = cube control`).
+
+- Desktop notifications for missed calls, dropped calls and updates. `YAPFC_NOTIFY=0` turns them off.
+
+- Claude keeps calls short and never says project, client or repo names aloud.
 
 </details>
-
-<details>
-<summary><b>Features</b></summary>
-
-**yap-fc** (Yet Another Phone-bridge For Claude) makes Claude Code phone you. Agents that run for an hour stop to ask a question and you're not at the screen. A notification is easy to miss. A phone call isn't.
-
-It's a small Rust tray app plus an MCP server. Speech runs on your machine, so no audio leaves it.
-
-- **Waits for you to finish.** A pause to think doesn't cut you off.
-- **Talk over it and it stops.** The call stays open.
-- **Answers fast.** The opening line is ready before you pick up.
-- **Only your voice counts.** Enroll once and a noisy office won't derail it.
-- **Approve permissions by phone.** A stuck approval prompt rings you. Say yes or no, or ask a question and Claude explains.
-- **You pick how often it calls.** Balanced, everything, only questions, only long tasks, or status updates.
-- **Claude hears you while it works.** Say "call me back when it's done" mid-job and it gets it at once, through a small background watcher.
-- **Claude's own questions are read out** with their options, and you answer by voice.
-- **No dead air.** A short "one sec" keeps the line alive while Claude digs.
-- **HD voice.** 16 kHz over G.722 when your SIP app supports it.
-- **12 voices** with live preview, plus a pronunciation list for tricky words (`kubectl = cube control`).
-- **Desktop notifications** for missed calls, dropped calls and updates. `YAPFC_NOTIFY=0` turns them off.
-- **Office-safe.** Claude is told to keep calls short and never say project, client or repo names aloud.
-
-</details>
-
-<details>
-<summary><b>yap-fc vs cloud voice agents</b></summary>
-
-| | yap-fc | Typical cloud voice agent |
-| --- | --- | --- |
-| API keys | **None** | STT + TTS + LLM keys |
-| Audio | **Stays on your machine** | Streamed to third parties |
-| Cost | **Free, no minute cap** | Per-minute billing |
-| Infra | **One installer** | Relay server, app or LiveKit |
-| Who talks | **Claude, with the full session** | A second model relaying for it |
 
 </details>
 
 <a id="install"></a>
 
-<details>
-<summary><b>Install</b></summary>
+<details open>
+<summary><h2>Install</h2></summary>
 
-<p align="center">
-  <img src="docs/setup.svg" width="820" alt="Set up in 4 steps: install yap-fc, get a free account, sign in, connect Claude">
-</p>
+1. Install yap-fc from [Releases](https://github.com/Aayush-683/yap-fc/releases/latest): Windows `.exe` or `.msi`, macOS (Apple Silicon) `.dmg`, Linux `.AppImage` or `.deb`.
 
-1. **Download** the installer from [Releases](https://github.com/Aayush-683/yap-fc/releases/latest): Windows `.exe` or `.msi`, macOS (Apple Silicon) `.dmg`, Linux `.AppImage` or `.deb`.
-2. **Make a free phone account** at [subscribe.linphone.org](https://subscribe.linphone.org/). Install the **Linphone** app on your phone and sign in. Allow its notifications and exempt it from battery saving.
-3. **Sign in to yap-fc** with the same SIP username and password. Leave the other fields at their defaults.
-4. **Press Try calling me.** Your phone rings. The first launch downloads about 550 MB of speech models, so give it a minute.
-5. **Press Teach it** (recommended): from a quiet room, repeat a few short phrases after Claude so other voices nearby are ignored.
-6. **Press Connect** under the status (needs the `claude` CLI) and start a **new** Claude Code session.
+2. Get a free account at [subscribe.linphone.org](https://subscribe.linphone.org/). Sign in to the Linphone app on your phone, allow its notifications and exempt it from battery saving.
 
-yap-fc then lives in your tray and starts on login.
+3. Sign in to yap-fc with the same SIP username and password, leaving the other fields as they are. Press **Try calling me**. The first launch downloads about 550 MB of speech models.
+
+4. Press **Connect** (needs the `claude` CLI) and start a new Claude Code session.
+
+Then press **Teach it** in a quiet room, so other voices are ignored. yap-fc lives in your tray and starts on login.
 
 <details>
-<summary><b>Troubleshooting and tips</b></summary>
+<summary>Troubleshooting and tips</summary>
 
-- **Nothing rings?** Check that Linphone is signed in with the same account, that its notifications are allowed, and that yap-fc says "Ready. Claude can call you."
-- **Want Claude to call more often?** Add this to `~/.claude/CLAUDE.md`: "If the yap-fc tools are available, phone me when a task finishes or when you need a decision, and start the watch monitor the call result tells you about."
-- **HD voice:** turn on G.722 in your SIP app (Linphone: Settings > Calls > Audio codecs). yap-fc falls back to normal quality if it isn't on.
-- **macOS asks for your password?** Enter it and click **Always Allow**. Expect it once after each update too, since the app isn't signed with a Developer ID yet.
+- Nothing rings? Check that Linphone is signed in with the same account, that its notifications are allowed, and that yap-fc says "Ready. Claude can call you."
+- Want Claude to call more often? Add this to `~/.claude/CLAUDE.md`: "If the yap-fc tools are available, phone me when a task finishes or when you need a decision, and start the watch monitor the call result tells you about."
+- HD voice: turn on G.722 in your SIP app (Linphone: Settings > Calls > Audio codecs). yap-fc falls back to normal quality if it isn't on.
+- macOS asks for your password? Enter it and click **Always Allow**. Expect it once after each update too, since the app isn't signed with a Developer ID yet.
 
 </details>
 
 <details>
-<summary><b>Connect Claude Code manually</b></summary>
+<summary>Connect Claude Code manually</summary>
 
 The **Connect to Claude Code** button runs this for you. To do it by hand, register the MCP server, pointing at the `yap-fc-mcp` file that ships with the app:
 
@@ -107,9 +93,9 @@ claude mcp add yap-fc --scope user -- "<path to yap-fc-mcp>"
 
 Default paths:
 
-- **Windows:** `%LOCALAPPDATA%\yap-fc\mcp\yap-fc-mcp.exe`
-- **macOS:** `/Applications/yap-fc.app/Contents/Resources/mcp/yap-fc-mcp`
-- **Linux:** `/usr/lib/yap-fc/mcp/yap-fc-mcp` for the `.deb`. An `.AppImage` unpacks to a temporary folder, so use the **Connect** button there, or copy `yap-fc-mcp` somewhere permanent first.
+- Windows: `%LOCALAPPDATA%\yap-fc\mcp\yap-fc-mcp.exe`
+- macOS: `/Applications/yap-fc.app/Contents/Resources/mcp/yap-fc-mcp`
+- Linux: `/usr/lib/yap-fc/mcp/yap-fc-mcp` for the `.deb`. An `.AppImage` unpacks to a temporary folder, so use the **Connect** button there, or copy `yap-fc-mcp` somewhere permanent first.
 
 If the path doesn't exist on your machine, press **Connect** once and run `claude mcp get yap-fc` to see the real one.
 
@@ -143,10 +129,40 @@ Without the hooks, Claude can still call you. To remove it, run `claude mcp remo
 
 </details>
 
+---
+
+<details>
+<summary>Screenshots</summary>
+
+<p align="center">
+  <img src="docs/features.png" width="820" alt="Hears only you, quiet hours, how often it calls, and voices">
+</p>
+
+<p align="center">
+  <img src="docs/app.png" width="300" align="top" alt="yap-fc main screen">
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <img src="docs/settings.png" width="300" align="top" alt="yap-fc settings">
+</p>
+
+</details>
+
+<details>
+<summary>yap-fc vs cloud voice agents</summary>
+
+| | yap-fc | Typical cloud voice agent |
+| --- | --- | --- |
+| API keys | **None** | STT + TTS + LLM keys |
+| Audio | **Stays on your machine** | Streamed to third parties |
+| Cost | **Free, no minute cap** | Per-minute billing |
+| Infra | **One installer** | Relay server, app or LiveKit |
+| Who talks | **Claude, with the full session** | A second model relaying for it |
+
+</details>
+
 <a id="how-it-works"></a>
 
 <details>
-<summary><b>How it works</b></summary>
+<summary>How it works</summary>
 
 <p align="center">
   <img src="assets/readme/workflow.svg" width="100%" alt="Claude Code talks MCP to yap-fc-mcp, which talks to the tray app on 127.0.0.1, which rings your phone over SIP.">
@@ -161,7 +177,7 @@ Pause calls from the window or the tray icon. While paused, Claude leaves a text
 </details>
 
 <details>
-<summary><b>Build from source</b></summary>
+<summary>Build from source</summary>
 
 Needs Rust stable. On Linux also: `libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libsecret-1-dev`.
 
@@ -179,7 +195,7 @@ Environment knobs: `YAPFC_MODELS` (models folder), `YAPFC_NOTIFY=0` (no desktop 
 <a id="roadmap"></a>
 
 <details>
-<summary><b>Roadmap</b></summary>
+<summary>Roadmap</summary>
 
 - [ ] **More languages, coming soon:** pick a language in Settings and its speech model downloads on demand. English stays the default.
 - [ ] **Incoming calls:** ring Claude from your phone to hand it a task. Needs a second SIP account, an allow-list so only you can ring it, and a headless Claude session started on answer.
