@@ -196,6 +196,10 @@ Environment knobs: `YAPFC_MODELS` (models folder), `YAPFC_NOTIFY=0` (no desktop 
 
 Bug reports, fixes and ideas are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## Sponsor
+
+yap-fc is free and open source. If it saved you a trip back to your desk, you can [buy me a coffee](https://aayushgoel.dev/support) (UPI or PayPal).
+
 ## License
 
 MIT, see [LICENSE](LICENSE). Made by [Aayush Goel](https://aayushgoel.dev).
