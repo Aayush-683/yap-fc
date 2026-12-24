@@ -15,7 +15,7 @@ https://github.com/user-attachments/assets/460968dd-018b-4c70-84ae-5eba30eaa9d7
   No video? <a href="https://aayushgoel.dev/assets/yap-fc-demo.mp4">Watch the 54 second demo</a>
 </p>
 
-Claude rings your phone over a free SIP account, talks it through, and goes back to work. No API key, no per-minute bill.
+Claude rings your phone over a free SIP account from a provider like Linphone, talks it through, and goes back to work. No API key, no per-minute bill.
 
 <details open>
 <summary><h2>Features</h2></summary>
@@ -64,9 +64,9 @@ Yet Another Phone-bridge For Claude is a small Rust tray app plus an MCP server.
 
 1. Install yap-fc from [Releases](https://github.com/Aayush-683/yap-fc/releases/latest): Windows `.exe` or `.msi`, macOS (Apple Silicon) `.dmg`, Linux `.AppImage` or `.deb`.
 
-2. Get a free account at [subscribe.linphone.org](https://subscribe.linphone.org/). Sign in to the Linphone app on your phone, allow its notifications and exempt it from battery saving.
+2. Get a free account from a SIP provider like Linphone, at [subscribe.linphone.org](https://subscribe.linphone.org/). Sign in to the Linphone app on your phone, allow its notifications and exempt it from battery saving.
 
-3. Sign in to yap-fc with the same SIP username and password, leaving the other fields as they are. Press **Try calling me**. The first launch downloads about 550 MB of speech models.
+3. Sign in to yap-fc with the same SIP username and password, leaving the other fields as they are (for another provider, set its domain under **Advanced**). Press **Try calling me**. The first launch downloads about 550 MB of speech models.
 
 4. Press **Connect** (needs the `claude` CLI) and start a new Claude Code session.
 
@@ -217,6 +217,17 @@ Environment knobs: `YAPFC_MODELS` (models folder), `YAPFC_NOTIFY=0` (no desktop 
 - [X] Desktop notifications for missed calls, dropped calls and updates
 - [X] The window stays open after an in-app update
 - [X] Approve Claude Code permission prompts by phone, and Claude's own questions are read out
+
+</details>
+
+<details>
+<summary>Credits and legal</summary>
+
+Calls in the default setup go through the free SIP service and apps from [Linphone](https://www.linphone.org/), made by [Belledonne Communications](https://www.belledonne-communications.com/). Thank you.
+
+Linphone is © Belledonne Communications, and its apps are dual licensed under [GNU GPLv3](https://www.gnu.org/licenses/gpl-3.0.html) or a proprietary license. yap-fc does not include or redistribute any Linphone code; it talks to it over the standard SIP protocol.
+
+yap-fc is an independent project, not affiliated with, sponsored or endorsed by Belledonne Communications. "Linphone" and any related marks belong to their owner. Your use of the Linphone service is subject to Belledonne Communications' own terms and privacy policy, and they may change or charge for it.
 
 </details>
 
