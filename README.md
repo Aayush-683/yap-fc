@@ -1,13 +1,5 @@
 <p align="center">
-  <img src="assets/readme/hero.svg" width="100%" alt="yap-fc: Claude Code phones you. A real two-way voice call when it needs a decision.">
-</p>
-
-<p align="center">
-  <a href="https://github.com/Aayush-683/yap-fc/releases/latest"><img src="https://img.shields.io/github/v/release/Aayush-683/yap-fc?color=e8894a&label=release" alt="Release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-e8894a" alt="MIT license"></a>
-  <a href="#how-it-works"><img src="https://img.shields.io/badge/built%20with-Rust%20%2B%20Tauri-e8894a" alt="Rust and Tauri"></a>
-  <a href="#install"><img src="https://img.shields.io/badge/Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-e8894a" alt="Platforms"></a>
-  <a href="https://glama.ai/mcp/servers/Aayush-683/yap-fc"><img src="https://glama.ai/mcp/servers/Aayush-683/yap-fc/badges/score.svg" alt="Glama MCP score"></a>
+  <img src="assets/readme/hero.svg" width="100%" alt="yap-fc: Claude Code phones you.">
 </p>
 
 <p align="center">
@@ -20,31 +12,32 @@
 https://github.com/user-attachments/assets/460968dd-018b-4c70-84ae-5eba30eaa9d7
 
 <p align="center">
+  <sub>No video? <a href="https://aayushgoel.dev/assets/yap-fc-demo.mp4">Watch the 54 second demo</a></sub>
+</p>
+
+Claude rings your phone over a **free SIP account**, talks it through with you, and goes back to work. **No API key, no cloud voice, no per-minute bill.**
+
+<details>
+<summary><b>Screenshots</b></summary>
+
+<p align="center">
   <img src="docs/features.png" width="820" alt="Hears only you, quiet hours, how often it calls, and voices">
 </p>
 
-<details>
-<summary><b>Main screen and settings</b></summary>
 <p align="center">
   <img src="docs/app.png" width="300" align="top" alt="yap-fc main screen">
   &nbsp;&nbsp;&nbsp;&nbsp;
   <img src="docs/settings.png" width="300" align="top" alt="yap-fc settings">
 </p>
+
 </details>
+
+<details>
+<summary><b>Features</b></summary>
 
 **yap-fc** (Yet Another Phone-bridge For Claude) makes Claude Code phone you. Agents that run for an hour stop to ask a question and you're not at the screen. A notification is easy to miss. A phone call isn't.
 
-It's a small Rust tray app plus an MCP server. Claude rings your phone over a **free SIP account**, talks it through with you, and goes back to work. **No API key, no cloud voice, no per-minute bill.** Speech runs on your machine, so no audio leaves it.
-
-| | yap-fc | Typical cloud voice agent |
-| --- | --- | --- |
-| API keys | **None** | STT + TTS + LLM keys |
-| Audio | **Stays on your machine** | Streamed to third parties |
-| Cost | **Free, no minute cap** | Per-minute billing |
-| Infra | **One installer** | Relay server, app or LiveKit |
-| Who talks | **Claude, with the full session** | A second model relaying for it |
-
-## It feels like a call, not a bot
+It's a small Rust tray app plus an MCP server. Speech runs on your machine, so no audio leaves it.
 
 - **Waits for you to finish.** A pause to think doesn't cut you off.
 - **Talk over it and it stops.** The call stays open.
@@ -52,10 +45,6 @@ It's a small Rust tray app plus an MCP server. Claude rings your phone over a **
 - **Only your voice counts.** Enroll once and a noisy office won't derail it.
 - **Approve permissions by phone.** A stuck approval prompt rings you. Say yes or no, or ask a question and Claude explains.
 - **You pick how often it calls.** Balanced, everything, only questions, only long tasks, or status updates.
-
-<details>
-<summary><b>More features</b></summary>
-
 - **Claude hears you while it works.** Say "call me back when it's done" mid-job and it gets it at once, through a small background watcher.
 - **Claude's own questions are read out** with their options, and you answer by voice.
 - **No dead air.** A short "one sec" keeps the line alive while Claude digs.
@@ -66,7 +55,23 @@ It's a small Rust tray app plus an MCP server. Claude rings your phone over a **
 
 </details>
 
-## Install
+<details>
+<summary><b>yap-fc vs cloud voice agents</b></summary>
+
+| | yap-fc | Typical cloud voice agent |
+| --- | --- | --- |
+| API keys | **None** | STT + TTS + LLM keys |
+| Audio | **Stays on your machine** | Streamed to third parties |
+| Cost | **Free, no minute cap** | Per-minute billing |
+| Infra | **One installer** | Relay server, app or LiveKit |
+| Who talks | **Claude, with the full session** | A second model relaying for it |
+
+</details>
+
+<a id="install"></a>
+
+<details>
+<summary><b>Install</b></summary>
 
 <p align="center">
   <img src="docs/setup.svg" width="820" alt="Set up in 4 steps: install yap-fc, get a free account, sign in, connect Claude">
@@ -136,9 +141,12 @@ Without the hooks, Claude can still call you. To remove it, run `claude mcp remo
 
 </details>
 
-Also listed on [Glama](https://glama.ai/mcp/servers/Aayush-683/yap-fc) and the [official MCP registry](https://registry.modelcontextprotocol.io/v0/servers?search=yap-fc).
+</details>
 
-## How it works
+<a id="how-it-works"></a>
+
+<details>
+<summary><b>How it works</b></summary>
 
 <p align="center">
   <img src="assets/readme/workflow.svg" width="100%" alt="Claude Code talks MCP to yap-fc-mcp, which talks to the tray app on 127.0.0.1, which rings your phone over SIP.">
@@ -149,6 +157,8 @@ Also listed on [Glama](https://glama.ai/mcp/servers/Aayush-683/yap-fc) and the [
 - **Speech** runs through [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx): Whisper to listen, Kokoro to talk, Silero for voice detection, wespeaker to keep only your voice.
 
 Pause calls from the window or the tray icon. While paused, Claude leaves a text update instead of ringing. You can also set quiet hours, which do the same on a daily schedule.
+
+</details>
 
 <details>
 <summary><b>Build from source</b></summary>
@@ -166,13 +176,15 @@ Environment knobs: `YAPFC_MODELS` (models folder), `YAPFC_NOTIFY=0` (no desktop 
 
 </details>
 
-## Roadmap
+<a id="roadmap"></a>
+
+<details>
+<summary><b>Roadmap</b></summary>
 
 - [ ] **More languages, coming soon:** pick a language in Settings and its speech model downloads on demand. English stays the default.
 - [ ] **Incoming calls:** ring Claude from your phone to hand it a task. Needs a second SIP account, an allow-list so only you can ring it, and a headless Claude session started on answer.
 
-<details>
-<summary><b>Already shipped</b></summary>
+**Already shipped**
 
 - [X] Claude calls you over a free SIP account, with Claude Code MCP tools
 - [X] Speech recognition and voice run locally (Whisper, Kokoro)
@@ -192,14 +204,14 @@ Environment knobs: `YAPFC_MODELS` (models folder), `YAPFC_NOTIFY=0` (no desktop 
 
 </details>
 
-## Contributing
+<p align="center">
+  <a href="https://github.com/Aayush-683/yap-fc/releases/latest"><img src="https://img.shields.io/github/v/release/Aayush-683/yap-fc?color=e8894a&label=release" alt="Release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-e8894a" alt="MIT license"></a>
+  <a href="#how-it-works"><img src="https://img.shields.io/badge/built%20with-Rust%20%2B%20Tauri-e8894a" alt="Rust and Tauri"></a>
+  <a href="#install"><img src="https://img.shields.io/badge/Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-e8894a" alt="Platforms"></a>
+  <a href="https://glama.ai/mcp/servers/Aayush-683/yap-fc"><img src="https://glama.ai/mcp/servers/Aayush-683/yap-fc/badges/score.svg" alt="Glama MCP score"></a>
+</p>
 
-Bug reports, fixes and ideas are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
-
-## Sponsor
-
-yap-fc is free and open source. If it saved you a trip back to your desk, you can [buy me a coffee](https://aayushgoel.dev/support) (UPI or PayPal).
-
-## License
-
-MIT, see [LICENSE](LICENSE). Made by [Aayush Goel](https://aayushgoel.dev).
+<p align="center">
+  <a href="CONTRIBUTING.md">Contributing</a> &nbsp;·&nbsp; <a href="https://aayushgoel.dev/support">Sponsor</a> (UPI or PayPal) &nbsp;·&nbsp; <a href="LICENSE">MIT</a> &nbsp;·&nbsp; <a href="https://glama.ai/mcp/servers/Aayush-683/yap-fc">Glama</a> &nbsp;·&nbsp; <a href="https://registry.modelcontextprotocol.io/v0/servers?search=yap-fc">MCP registry</a> &nbsp;·&nbsp; Made by <a href="https://aayushgoel.dev">Aayush Goel</a>
+</p>
