@@ -120,4 +120,5 @@ jobs:
           files+=(latest.json)
           files+=(yap-fc.mcpb server.json)
           printf '%s\n' "${files[@]}"
-          gh release create "${GITHUB_REF_NAME}" "${files[@]}" --repo "${GITHUB_REPOSITORY}" --title "yap-fc ${GITHUB_REF_NAME}" --generate-notes
+          gh release create "${GITHUB_REF_NAME}" "${files[@]}" --repo "${GITHUB_REPOSITORY}" --title "yap-fc ${GITHUB_REF_NAME}" --generate-notes \
+            || gh release upload "${GITHUB_REF_NAME}" "${files[@]}" --repo "${GITHUB_REPOSITORY}" --clobber   # re-run: a late OS adds its files
