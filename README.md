@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/readme/hero.svg" width="100%" alt="yap-fc: Claude Code phones you.">
+  <img src="assets/readme/hero.webp" width="100%" alt="yap-fc: Claude Code phones you.">
 </p>
 
 <p align="center">
@@ -9,37 +9,60 @@
   <a href="#how-it-works">How it works</a>
 </p>
 
-https://github.com/user-attachments/assets/460968dd-018b-4c70-84ae-5eba30eaa9d7
+https://github.com/user-attachments/assets/9bb3fcbf-3a65-49fc-a2ca-3e53435a2acb
 
 <p align="center">
-  No video? <a href="https://aayushgoel.dev/assets/yap-fc-demo.mp4">Watch the 54 second demo</a>
+  No video? <a href="https://aayushgoel.dev/assets/yap-fc-demo.mp4">Watch the one minute demo</a>
 </p>
 
-Claude rings your phone over a free SIP account from a provider like Linphone, talks it through, and goes back to work. No API key, no per-minute bill.
+You start a long job and walk away. Twenty minutes later Claude has a question, and it sits in your terminal until you come back.
+
+With yap-fc, Claude Code rings your real phone, talks it through with you, and goes back to work.
+
+```text
+● Bash(cargo build --release)
+  ⎿ Finished `release` in 24m 08s
+
+● yap-fc - call_start (text: "The next release is ready. Should I publish it?")
+  ⎿ User replied: "Hold it. The tests are not done yet."
+
+● yap-fc - say (text: "You're right. Running them now.")
+● Bash(cargo test)
+```
+
+It's free and open source, with no API key and no per-minute bill. It works on Windows, macOS and Linux.
 
 <details open>
 <summary><h2>Features</h2></summary>
 
-### Feels like a real call
+### It calls when it needs you
 
-It waits while you think, stops when you talk over it, and answers fast.
+Claude phones you with a question, a permission prompt or a finished job. Talk over it and it stops. Say "call me when it's done" and it will.
 
-### Hears only you
+<img src="assets/readme/talk.webp" width="100%" alt="Claude Code calls with a question in the terminal while the phone shows the conversation. Title: Talk over it. It stops.">
 
-Enroll your voice once and a noisy office won't derail it.
+### It only hears you
 
-### Keeps work moving
+Teach it your voice once, in about a minute, and a noisy office won't derail the call.
 
-Approve permissions and answer Claude's questions by voice. Say "call me back when it's done" and it will.
+<img src="assets/readme/only-you.webp" width="100%" alt="The Only my voice switch in Settings turns a tangle of voices into one clean wave.">
 
-### Calls when you want
+### The AI runs on your machine
 
-Balanced, everything, only questions, only long tasks, or status updates.
+Whisper listens and Kokoro talks, both locally. The only thing you sign up for is a free SIP account, which carries the call to your phone.
+
+<img src="assets/readme/local.webp" width="100%" alt="Four local models: Whisper, Kokoro, WeSpeaker and Silero.">
+
+### You decide how often
+
+Get a call for everything, only for questions, or only when a long job ends. Quiet hours turn calls into texts. Pick from 12 voices.
+
+<img src="assets/readme/app.webp" width="100%" alt="The yap-fc window: ready to call, voice picker, and call settings.">
 
 <details>
 <summary>More features</summary>
 
-Yet Another Phone-bridge For Claude is a small Rust tray app plus an MCP server. Speech runs on your machine, so no audio leaves it.
+Yet Another Phone-bridge For Claude is a small Rust tray app plus an MCP server. All speech recognition and voice generation runs on your machine.
 
 - Claude hears you even mid-job, through a small background watcher.
 
@@ -71,6 +94,8 @@ Yet Another Phone-bridge For Claude is a small Rust tray app plus an MCP server.
 4. Press **Connect** (needs the `claude` CLI) and start a new Claude Code session.
 
 Then press **Teach it** in a quiet room, so other voices are ignored. yap-fc lives in your tray and starts on login.
+
+If it saves you a walk back to your desk, [a star](https://github.com/Aayush-683/yap-fc) helps other Claude Code users find it.
 
 <details>
 <summary>Troubleshooting and tips</summary>
@@ -132,27 +157,12 @@ Without the hooks, Claude can still call you. To remove it, run `claude mcp remo
 ---
 
 <details>
-<summary>Screenshots</summary>
-
-<p align="center">
-  <img src="docs/features.png" width="820" alt="Hears only you, quiet hours, how often it calls, and voices">
-</p>
-
-<p align="center">
-  <img src="docs/app.png" width="300" align="top" alt="yap-fc main screen">
-  &nbsp;&nbsp;&nbsp;&nbsp;
-  <img src="docs/settings.png" width="300" align="top" alt="yap-fc settings">
-</p>
-
-</details>
-
-<details>
 <summary>yap-fc vs cloud voice agents</summary>
 
 | | yap-fc | Typical cloud voice agent |
 | --- | --- | --- |
 | API keys | **None** | STT + TTS + LLM keys |
-| Audio | **Stays on your machine** | Streamed to third parties |
+| Speech AI | **Runs on your machine** | Runs on third-party servers |
 | Cost | **Free, no minute cap** | Per-minute billing |
 | Infra | **One installer** | Relay server, app or LiveKit |
 | Who talks | **Claude, with the full session** | A second model relaying for it |
