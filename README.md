@@ -9,7 +9,7 @@
   <a href="#how-it-works">How it works</a>
 </p>
 
-https://github.com/user-attachments/assets/9bb3fcbf-3a65-49fc-a2ca-3e53435a2acb
+https://github.com/user-attachments/assets/142891e9-4dd1-4530-88f6-53370f8683f8
 
 <p align="center">
   No video? <a href="https://aayushgoel.dev/assets/yap-fc-demo.mp4">Watch the one minute demo</a>
