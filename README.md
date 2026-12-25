@@ -250,5 +250,5 @@ yap-fc is an independent project, not affiliated with, sponsored or endorsed by 
 </p>
 
 <p align="center">
-  <a href="CONTRIBUTING.md">Contributing</a> &nbsp;·&nbsp; <a href="https://aayushgoel.dev/support">Sponsor</a> (UPI or PayPal) &nbsp;·&nbsp; <a href="LICENSE">MIT</a> &nbsp;·&nbsp; <a href="https://glama.ai/mcp/servers/Aayush-683/yap-fc">Glama</a> &nbsp;·&nbsp; <a href="https://registry.modelcontextprotocol.io/v0/servers?search=yap-fc">MCP registry</a> &nbsp;·&nbsp; Made by <a href="https://aayushgoel.dev">Aayush Goel</a>
+  <a href="CONTRIBUTING.md">Contributing</a> &nbsp;·&nbsp; <a href="LICENSE">MIT</a> &nbsp;·&nbsp; <a href="https://glama.ai/mcp/servers/Aayush-683/yap-fc">Glama</a> &nbsp;·&nbsp; <a href="https://registry.modelcontextprotocol.io/v0/servers?search=yap-fc">MCP registry</a>
 </p>
