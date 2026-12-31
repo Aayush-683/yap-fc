@@ -812,15 +812,15 @@ async fn run_end(app: &App, text: &str, agent: bool) -> (String, bool) {
             let kept = !call.is_ended();
             if kept {
                 *slot = Some(call);
-                return (format!("[CALL NOT ENDED] the user talked over your goodbye, so the line is still open. {said} Reply to them with say or converse; call_end again only once they are done."), true);
+                return (format!("{last}[CALL NOT ENDED] the user talked over your goodbye, so the line is still open. {said} Reply to them with say or converse; call_end again only once they are done."), true);
             }
             record_loss(app, call.local_ip.clone(), call.hangup().await);
-            return (ENDED.into(), false);
+            return (format!("{last}{ENDED}"), false);
         }
     }
     let ip = call.local_ip.clone();
     record_loss(app, ip, call.hangup().await);
-    ("call ended".into(), false)
+    (format!("{last}call ended"), false)
 }
 
 async fn call_end(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>) -> Res {
@@ -828,13 +828,14 @@ async fn call_end(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>)
     if let Some(busy) = foreign(&app, &h) {
         return Ok(busy);
     }
+    let missed = take_pending(&app); // hanging up must not swallow words the agent has not seen
     let (mut out, kept) = run_end(&app, &r.text, true).await;
     if kept {
         out.push_str(watch_note(&app, &session(&h)));
         arm_filler(app.clone());
         arm_deadair(app.clone());
     }
-    Ok(format!("{out}{}", update_note(&app)))
+    Ok(format!("{missed}{out}{}", update_note(&app)))
 }
 
 #[derive(Debug, PartialEq, Clone, Copy)]
