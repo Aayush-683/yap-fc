@@ -9,7 +9,7 @@
   <a href="#how-it-works">How it works</a>
 </p>
 
-https://github.com/user-attachments/assets/142891e9-4dd1-4530-88f6-53370f8683f8
+https://github.com/user-attachments/assets/7dd5d210-977a-4940-b7f7-c92dd3b63896
 
 <p align="center">
   No video? <a href="https://aayushgoel.dev/assets/yap-fc-demo.mp4">Watch the one minute demo</a>
@@ -68,7 +68,7 @@ Yet Another Phone-bridge For Claude is a small Rust tray app plus an MCP server.
 
 - A short "one sec" keeps the line alive while Claude digs.
 
-- HD voice (16 kHz, G.722) when your SIP app supports it.
+- HD voice (Opus, or G.722) when your SIP app supports it.
 
 - 12 voices with live preview, and a pronunciation list (`kubectl = cube control`).
 
@@ -102,7 +102,7 @@ If it saves you a walk back to your desk, [a star](https://github.com/Aayush-683
 
 - Nothing rings? Check that Linphone is signed in with the same account, that its notifications are allowed, and that yap-fc says "Ready. Claude can call you."
 - Want Claude to call more often? Add this to `~/.claude/CLAUDE.md`: "If the yap-fc tools are available, phone me when a task finishes or when you need a decision, and start the watch monitor the call result tells you about."
-- HD voice: turn on G.722 in your SIP app (Linphone: Settings > Calls > Audio codecs). yap-fc falls back to normal quality if it isn't on.
+- HD voice: turn on Opus (best) or G.722 in your SIP app (Linphone: Settings > Calls > Audio codecs). yap-fc falls back to normal quality if neither is on.
 - macOS asks for your password? Enter it and click **Always Allow**. Expect it once after each update too, since the app isn't signed with a Developer ID yet.
 
 </details>
@@ -216,7 +216,7 @@ Environment knobs: `YAPFC_MODELS` (models folder), `YAPFC_NOTIFY=0` (no desktop 
 - [X] Speech recognition and voice run locally (Parakeet, Kokoro)
 - [X] Barge-in, patient turn-taking, and "one sec" fillers
 - [X] 12 voices with live preview and a pronunciation list
-- [X] HD voice: G.722 at 16 kHz with automatic fallback to normal quality
+- [X] HD voice: Opus at 24 kHz or G.722 at 16 kHz, with automatic fallback to normal quality
 - [X] Pause and resume calls from the window or tray
 - [X] In-app updates and a listing in the official MCP registry
 - [X] Claude hears you while it works (background watcher), and call-back requests are honoured
@@ -238,6 +238,8 @@ Calls in the default setup go through the free SIP service and apps from [Linpho
 Linphone is © Belledonne Communications, and its apps are dual licensed under [GNU GPLv3](https://www.gnu.org/licenses/gpl-3.0.html) or a proprietary license. yap-fc does not include or redistribute any Linphone code; it talks to it over the standard SIP protocol.
 
 yap-fc is an independent project, not affiliated with, sponsored or endorsed by Belledonne Communications. "Linphone" and any related marks belong to their owner. Your use of the Linphone service is subject to Belledonne Communications' own terms and privacy policy, and they may change or charge for it.
+
+Speech recognition uses [Parakeet TDT-CTC 110M](https://huggingface.co/nvidia/parakeet-tdt_ctc-110m) by NVIDIA, licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), downloaded in the int8 conversion published by [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx).
 
 </details>
 
