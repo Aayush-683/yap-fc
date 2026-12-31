@@ -202,7 +202,7 @@ impl Tts {
             build_lexicon(
                 m,
                 &format!("{v1_dir}/lexicon-us-en.txt"),
-                "aayush ˈ ɑ j u ʃ\npostgres p ˈ O s t ɡ ɹ ˌ ɛ s\nnon n ˈ ɑ n\n",
+                "aayush ˈ ɑ j u ʃ\nzoho z ˈ O h ˌ O\npostgres p ˈ O s t ɡ ɹ ˌ ɛ s\nnon n ˈ ɑ n\n",
                 true,
             )?
         } else {
@@ -455,7 +455,74 @@ fn speak_plain(word: &str, known: &Known) -> String {
     if let Some(parts) = split_compound(core, known) {
         return parts.join(" ");
     }
+    // a name like "zoho": say it syllable by syllable
+    if (4..=24).contains(&core.len()) && core.chars().filter(|c| "aeiou".contains(*c)).count() >= 2 {
+        if let Some(parts) = sound_out(core).filter(|p| p.iter().all(|w| known.contains(w))) {
+            return parts.join(" ");
+        }
+    }
     core.chars().filter(|c| c.is_alphabetic()).map(|c| c.to_string()).collect::<Vec<_>>().join(" ")
+}
+
+// (spelling, sound), in Kokoro v1.0's phonemes
+const ONSETS: &[(&str, &str)] = &[
+    ("", ""), ("b", "b"), ("c", "k"), ("d", "d"), ("f", "f"), ("g", "ɡ"), ("h", "h"), ("j", "ʤ"), ("k", "k"), ("l", "l"), ("m", "m"),
+    ("n", "n"), ("p", "p"), ("r", "ɹ"), ("s", "s"), ("t", "t"), ("v", "v"), ("w", "w"), ("y", "j"), ("z", "z"), ("ch", "ʧ"), ("sh", "ʃ"),
+    ("th", "θ"), ("ph", "f"), ("bh", "b"), ("dh", "d"), ("kh", "k"), ("br", "b ɹ"), ("dr", "d ɹ"), ("fr", "f ɹ"), ("gr", "ɡ ɹ"),
+    ("kr", "k ɹ"), ("pr", "p ɹ"), ("tr", "t ɹ"), ("bl", "b l"), ("fl", "f l"), ("pl", "p l"), ("sl", "s l"), ("sp", "s p"), ("st", "s t"),
+];
+// (spelling, sound in an open syllable, sound before a consonant)
+const VOWELS: &[(&str, &str, &str)] = &[
+    ("a", "ɑ", "æ"), ("e", "A", "ɛ"), ("i", "i", "ɪ"), ("o", "O", "ɑ"), ("u", "u", "ʌ"), ("aa", "ɑ", "ɑ"), ("ee", "i", "i"),
+    ("oo", "u", "u"), ("ai", "A", "A"), ("ay", "A", "A"), ("ea", "i", "i"), ("oa", "O", "O"), ("ou", "W", "W"), ("au", "W", "W"),
+];
+const CODAS: &[(&str, &str)] = &[
+    ("", ""), ("b", "b"), ("d", "d"), ("f", "f"), ("g", "ɡ"), ("k", "k"), ("l", "l"), ("m", "m"), ("n", "n"), ("p", "p"), ("r", "ɹ"),
+    ("s", "s"), ("t", "t"), ("v", "v"), ("x", "k s"), ("z", "z"), ("ck", "k"), ("ch", "ʧ"), ("sh", "ʃ"), ("th", "θ"), ("ng", "ŋ"),
+];
+const SYL: &str = "qq"; // keeps these entries from shadowing real words
+
+/// Lexicon lines for every onset + vowel + coda, so an unknown name can be put together.
+fn syllables() -> String {
+    let mut out = String::new();
+    for (o, os) in ONSETS {
+        for (v, open, closed) in VOWELS {
+            for (c, cs) in CODAS {
+                let vs = if c.is_empty() { open } else { closed };
+                let sound = [os, "ˈ", vs, cs].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ");
+                out.push_str(&format!("{SYL}{o}{v}{c} {sound}\n"));
+            }
+        }
+    }
+    out
+}
+
+/// "zoho" -> ["qqzo", "qqho"]; None if some stretch is not a syllable we have.
+fn sound_out(word: &str) -> Option<Vec<String>> {
+    if word.is_empty() {
+        return Some(Vec::new());
+    }
+    // longest first; a consonant goes to the next syllable when a vowel follows it
+    let longest = |mut l: Vec<&'static str>| {
+        l.sort_by_key(|x| std::cmp::Reverse(x.len()));
+        l
+    };
+    for o in longest(ONSETS.iter().map(|x| x.0).collect()) {
+        let Some(after) = word.strip_prefix(o) else { continue };
+        for v in longest(VOWELS.iter().map(|x| x.0).collect()) {
+            let Some(rest) = after.strip_prefix(v) else { continue };
+            let mut codas = longest(CODAS.iter().map(|x| x.0).collect());
+            codas.rotate_right(1); // "" first
+            for c in codas {
+                let Some(tail) = rest.strip_prefix(c) else { continue };
+                if let Some(mut parts) = sound_out(tail) {
+                    parts.insert(0, format!("{SYL}{o}{v}{c}"));
+                    return Some(parts);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// "webhook" -> ["web", "hook"]; two known parts first, then three. Parts are >= 3 letters.
@@ -583,6 +650,10 @@ mod tests {
     }
     #[test]
     fn words() {
+        let k: Known = super::syllables().lines().filter_map(|l| l.split(' ').next().map(String::from)).collect();
+        assert_eq!(super::speak_plain("Zoho", &k), "qqzo qqho");
+        assert_eq!(super::speak_plain("razorpay", &k), "qqra qqzor qqpay");
+        assert_eq!(super::speak_plain("xyz", &k), "x y z"); // too short, no vowels: still spelled
         let k = known(&["get", "user", "name", "web", "hook", "it's", "errors", "mine"]);
         assert_eq!(prepare_text("mine's", &k), "mines");
         assert_eq!(prepare_text("getUserName", &k), "get User Name");
@@ -680,6 +751,7 @@ fn build_lexicon(
     if inflect {
         let extra = missing_inflections(&text);
         text.push_str(&extra);
+        text.push_str(&syllables()); // v1.0 phonemes only
     }
     text.push_str(builtin);
     if let Ok(extra) = std::fs::read_to_string(m.p("pronounce.txt")) {
