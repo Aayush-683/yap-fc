@@ -1,5 +1,5 @@
 //! One phone call: SIP (rsipstack) + SDES-SRTP media (rustrtc) + half-duplex turn taking.
-use crate::codec::{pcm16_frames, G722Tx, Wire, WireDecoder};
+use crate::codec::{pcm16_frames, PcmTx, Wire, WireDecoder, OPUS_PT};
 use crate::speech::{f32_to_ulaw, new_vad, resample, Models, Stt, Tts};
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
@@ -25,7 +25,6 @@ use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 const RATE: u32 = 8000;
-const FRAME: usize = 160; // 20 ms
 const TAIL_MUTE: Duration = Duration::from_millis(300);
 const WAIT_FOR_SPEECH: Duration = Duration::from_secs(12);
 const MAX_LISTEN: Duration = Duration::from_secs(180);
@@ -366,6 +365,9 @@ impl Call {
         if cfg.wide {
             // G.722's RTP clock is 8000 even though it samples at 16 kHz (RFC 3551)
             caps.audio.insert(0, AudioCapability { payload_type: 9, codec_name: "G722".into(), clock_rate: 8000, channels: 1, ..Default::default() });
+            // Opus first. SDP always says 48000/2; the fmtp asks the phone for mono
+            let fmtp = Some("maxplaybackrate=24000;sprop-maxcapturerate=24000;stereo=0;sprop-stereo=0".into());
+            caps.audio.insert(0, AudioCapability { payload_type: OPUS_PT, fmtp, ..Default::default() });
         }
         rtc.media_capabilities = Some(caps);
         let pc = PeerConnection::new(rtc);
@@ -443,20 +445,21 @@ impl Call {
         }
         let answer = String::from_utf8_lossy(resp.body()).to_string();
         let wire = Wire::from_answer(&answer);
-        info!("call audio: {}{}", wire.name(), if cfg.wide && wire != Wire::G722 { " (the phone did not take G.722)" } else { "" });
+        info!("call audio: {}{}", wire.name(), if cfg.wide && wire == Wire::Pcmu { " (the phone took neither Opus nor G.722)" } else { "" });
         pc.set_remote_description(SessionDescription::parse(SdpType::Answer, &answer)?).await?;
         // rustrtc keeps the sender's own codec name when the answer lists it, so with "9 0" it would
         // keep stamping PCMU on G.722 bytes: pin the payload type to the codec we actually send
-        let (pt, name) = if wire == Wire::G722 { (9, "G722") } else { (0, "PCMU") };
+        let (pt, (clock, channels)) = (wire.payload_type(), wire.rtp());
+        let name = match wire { Wire::Pcmu => "PCMU", Wire::G722 => "G722", Wire::Opus(_) => "opus" };
         if let Some(s) = pc.get_transceivers().into_iter().find(|t| t.kind() == rustrtc::MediaKind::Audio).and_then(|t| t.sender()) {
-            s.set_params(RtpCodecParameters { payload_type: pt, name: name.into(), clock_rate: RATE, channels: 1 });
+            s.set_params(RtpCodecParameters { payload_type: pt, name: name.into(), clock_rate: clock, channels });
         }
 
         // outbound: one frame per 20 ms from the queue, silence when empty (keeps RTP alive)
         let out: Arc<Mutex<VecDeque<Vec<u8>>>> = Default::default();
         let (out2, tok2) = (out.clone(), token.clone());
         let idle = wire.silence();
-        let mut tx = (wire == Wire::G722).then(G722Tx::new);
+        let mut tx = PcmTx::new(wire);
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_millis(20));
             // a stalled tick is caught up with a burst, never skipped: a gap in the stream is what
@@ -475,7 +478,7 @@ impl Call {
                 }
                 let mut data = out2.lock().unwrap().pop_front().unwrap_or_else(|| idle.clone());
                 if let Some(t) = tap.as_mut() {
-                    if wire == Wire::G722 {
+                    if wire != Wire::Pcmu {
                         t.extend(data.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0));
                     } else {
                         t.extend(data.iter().map(|&b| crate::codec::ulaw_to_linear(b) as f32 / 32768.0));
@@ -484,14 +487,14 @@ impl Call {
                 if let Some(t) = tx.as_mut() {
                     data = t.encode(&data);
                 }
-                let f = AudioFrame { rtp_timestamp: ts, clock_rate: RATE, data: Bytes::from(data), ..Default::default() };
+                let f = AudioFrame { rtp_timestamp: ts, clock_rate: clock, data: Bytes::from(data), ..Default::default() };
                 if source.send_audio(f).is_err() {
                     break;
                 }
-                ts = ts.wrapping_add(FRAME as u32);
+                ts = ts.wrapping_add(clock / 50); // 20 ms of the RTP clock
             }
             if let Some(t) = tap.filter(|t| !t.is_empty()) {
-                dump_wav(&t, if wire == Wire::G722 { 16_000 } else { RATE }, "out");
+                dump_wav(&t, wire.rate(), "out");
             }
         });
 
@@ -707,8 +710,8 @@ impl Call {
                     Some(r) => r,
                     None => sp.tts.lock().unwrap().speak(&sentence)?,
                 };
-                if wire == Wire::G722 {
-                    return Ok(pcm16_frames(&resample(&s, rate, 16000)));
+                if wire != Wire::Pcmu {
+                    return Ok(pcm16_frames(&resample(&s, rate, wire.rate()), wire.frame_bytes()));
                 }
                 // soft (default): detour via 6 kHz rolls off the harsh highs; YAPFC_SOFT=0 disables
                 let s8 = if std::env::var("YAPFC_SOFT").as_deref() == Ok("0") {
@@ -735,7 +738,7 @@ impl Call {
             info!("tts {:?} since say started: {:.1}s of audio, this sentence took {:?} (RTF {:.2})", t0.elapsed(), secs, st.elapsed(), st.elapsed().as_secs_f32() / secs.max(0.1));
             for c in ulaw.chunks(self.wire.frame_bytes()) {
                 let mut f = c.to_vec();
-                f.resize(self.wire.frame_bytes(), if self.wire == Wire::G722 { 0 } else { 0xFF });
+                f.resize(self.wire.frame_bytes(), self.wire.pad());
                 held.push(f);
             }
             done_chars += chars;
@@ -802,10 +805,10 @@ impl Call {
         now_ms().saturating_sub(self.voice.load(SeqCst)) < 800
     }
 
-    /// Queues pre-rendered 16 kHz audio and returns at once: no synthesis, no waiting for it to play.
-    pub fn play_cached(&self, pcm16k: &[f32]) {
-        let bytes = if self.wire == Wire::G722 { pcm16_frames(pcm16k) } else { f32_to_ulaw(&resample(pcm16k, 16000, RATE)) };
-        let (fb, pad) = (self.wire.frame_bytes(), if self.wire == Wire::G722 { 0 } else { 0xFF });
+    /// Queues pre-rendered 24 kHz audio and returns at once: no synthesis, no waiting for it to play.
+    pub fn play_cached(&self, pcm24k: &[f32]) {
+        let bytes = if self.wire == Wire::Pcmu { f32_to_ulaw(&resample(pcm24k, 24000, RATE)) } else { pcm16_frames(&resample(pcm24k, 24000, self.wire.rate()), self.wire.frame_bytes()) };
+        let (fb, pad) = (self.wire.frame_bytes(), self.wire.pad());
         let mut q = self.out.lock().unwrap();
         for c in bytes.chunks(fb) {
             let mut f = c.to_vec();
@@ -816,7 +819,7 @@ impl Call {
 
     /// A short "your turn" tone, returning once it has played and its echo is thrown away.
     pub async fn beep(&mut self) {
-        let tone: Vec<f32> = (0..3200).map(|i| (i as f32 / 16_000.0 * 880.0 * std::f32::consts::TAU).sin() * 0.25).collect();
+        let tone: Vec<f32> = (0..4800).map(|i| (i as f32 / 24_000.0 * 880.0 * std::f32::consts::TAU).sin() * 0.25).collect();
         self.play_cached(&tone);
         while !self.out.lock().unwrap().is_empty() && !self.is_ended() {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1219,10 +1222,15 @@ pub async fn verify_account(cfg: &SipConfig) -> Result<()> {
 }
 
 /// A voice sample as an 8 kHz mono WAV, run through the same soft + u-law path as a real call.
-pub fn preview_wav(sp: &Speech, text: &str, sid: i32, soft: bool) -> Result<Vec<u8>> {
+/// `hd`: as an Opus call sounds; else as a normal-quality (µ-law) one, where `soft` applies.
+pub fn preview_wav(sp: &Speech, text: &str, sid: i32, soft: bool, hd: bool) -> Result<Vec<u8>> {
     let (s, rate) = sp.tts.lock().unwrap().speak_as(text, sid)?;
-    let s8 = if soft { resample(&resample(&s, rate, 6000), 6000, RATE) } else { resample(&s, rate, RATE) };
-    let pcm: Vec<u8> = f32_to_ulaw(&s8).into_iter().flat_map(|u| crate::codec::ulaw_to_linear(u).to_le_bytes()).collect();
+    let (out_rate, pcm): (u32, Vec<u8>) = if hd {
+        (24000, pcm16_frames(&resample(&s, rate, 24000), 2))
+    } else {
+        let s8 = if soft { resample(&resample(&s, rate, 6000), 6000, RATE) } else { resample(&s, rate, RATE) };
+        (RATE, f32_to_ulaw(&s8).into_iter().flat_map(|u| crate::codec::ulaw_to_linear(u).to_le_bytes()).collect())
+    };
     let mut w = Vec::with_capacity(44 + pcm.len());
     w.extend_from_slice(b"RIFF");
     w.extend_from_slice(&(36 + pcm.len() as u32).to_le_bytes());
@@ -1230,8 +1238,8 @@ pub fn preview_wav(sp: &Speech, text: &str, sid: i32, soft: bool) -> Result<Vec<
     w.extend_from_slice(&16u32.to_le_bytes());
     w.extend_from_slice(&1u16.to_le_bytes()); // PCM
     w.extend_from_slice(&1u16.to_le_bytes()); // mono
-    w.extend_from_slice(&RATE.to_le_bytes());
-    w.extend_from_slice(&(RATE * 2).to_le_bytes());
+    w.extend_from_slice(&out_rate.to_le_bytes());
+    w.extend_from_slice(&(out_rate * 2).to_le_bytes());
     w.extend_from_slice(&2u16.to_le_bytes());
     w.extend_from_slice(&16u16.to_le_bytes());
     w.extend_from_slice(b"data");

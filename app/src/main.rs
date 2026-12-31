@@ -540,7 +540,7 @@ async fn test_call(sh: State<'_, Shared>) -> Result<String, String> {
     let got = *app.wire.read().unwrap();
     // HD voice is on but the phone answered with plain G.711: tell them how to fix it
     Ok(if wide && got == Some(yapfc_engine::codec::Wire::Pcmu) {
-        format!("{heard} (Normal quality: your phone didn't use G.722. In your SIP app, turn G.722 on, e.g. Linphone: Settings > Calls > Audio codecs.)")
+        format!("{heard} (Normal quality: your phone used neither Opus nor G.722. In your SIP app, turn Opus on, e.g. Linphone: Settings > Calls > Audio codecs.)")
     } else {
         heard
     })
@@ -586,14 +586,14 @@ async fn verify_account(user: String, domain: String, password_new: Option<Strin
 #[tauri::command]
 async fn preview_voice(sh: State<'_, Shared>, id: i32, soft: bool, text: Option<String>, pronunciations: Option<String>) -> Result<Vec<u8>, String> {
     let app = sh.app.lock().unwrap().clone().ok_or("The voice is still loading, try again in a minute.")?;
-    let saved = sh.settings.lock().unwrap().pronunciations.clone();
+    let (saved, hd) = { let s = sh.settings.lock().unwrap(); (s.pronunciations.clone(), s.wide) };
     tauri::async_runtime::spawn_blocking(move || {
         // try unsaved pronunciations too, then put the saved ones back
         if let Some(p) = &pronunciations {
             yapfc_engine::speech::set_pronunciations(p);
         }
         let say = text.unwrap_or_else(|| "Hi! It's Claude. I hope I sound fine on your end.".into());
-        let out = yapfc_engine::call::preview_wav(&app.speech, &say, id, soft);
+        let out = yapfc_engine::call::preview_wav(&app.speech, &say, id, soft, hd);
         yapfc_engine::speech::set_pronunciations(&saved);
         out
     })

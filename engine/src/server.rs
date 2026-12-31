@@ -282,7 +282,7 @@ const TIERS: [&[&str]; 3] = [&INSTANT, &WAIT, &LATER];
 
 type Line = (&'static str, Vec<f32>);
 
-/// Each tier is filled as soon as it is rendered, instant first. Audio is 16 kHz with the silence
+/// Each tier is filled as soon as it is rendered, instant first. Audio is 24 kHz with the silence
 /// Kokoro pads around a line trimmed off.
 fn render_fillers(app: &App) {
     for (tier, lines) in TIERS.iter().enumerate() {
@@ -291,10 +291,10 @@ fn render_fillers(app: &App) {
             .filter_map(|&l| {
                 std::thread::sleep(Duration::from_millis(150)); // let a real call's speech take the lock first
                 let (s, rate) = app.speech.tts.lock().unwrap().speak(l).ok()?;
-                let s = crate::speech::resample(&s, rate, 16000);
+                let s = crate::speech::resample(&s, rate, 24000);
                 let loud = |x: &f32| x.abs() > 0.01;
                 let (a, b) = (s.iter().position(loud)?, s.iter().rposition(loud)?);
-                Some((l, s[a.saturating_sub(320)..(b + 640).min(s.len())].to_vec()))
+                Some((l, s[a.saturating_sub(480)..(b + 960).min(s.len())].to_vec()))
             })
             .collect();
         let _ = app.fillers[tier].set(done);
@@ -330,7 +330,7 @@ fn instant_ack(app: &App, call: &Call, out: &str) -> String {
     let Some(lines) = lines else { return String::new() };
     let (text, audio) = pick(lines, 0);
     call.play_cached(audio);
-    tracing::info!("instant ack {text:?}: {:.1}s of audio queued", audio.len() as f32 / 16_000.0);
+    tracing::info!("instant ack {text:?}: {:.1}s of audio queued", audio.len() as f32 / 24_000.0);
     format!("\n[you already said \"{text}\" aloud while the user finished: do not open with okay, got it, right or one sec]")
 }
 
@@ -789,6 +789,16 @@ async fn run_end(app: &App, text: &str, agent: bool) -> (String, bool) {
     app.pending.lock().unwrap().clear();
     let mut slot = app.call.lock().await;
     let Some(mut call) = slot.take() else { return ("[NO ACTIVE CALL]".into(), false) };
+    // words from just before the hangup that the watcher has not transcribed yet
+    let mut last = String::new();
+    if agent {
+        let _ = call.stash_gap();
+        let said = call.gap_words().await.unwrap_or_default();
+        if said.split_whitespace().count() >= 2 && !is_filler_echo(&said) {
+            call.drop_gap();
+            last = format!("[the user said while you worked: \"{}\"] ", said.replace('"', ""));
+        }
+    }
     if !text.is_empty() && !call.is_ended() {
         let _ = call.say(text).await;
         if agent && call.interrupted && !call.is_ended() {
