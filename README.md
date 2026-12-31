@@ -49,9 +49,9 @@ Teach it your voice once, in about a minute, and a noisy office won't derail the
 
 ### The AI runs on your machine
 
-Whisper listens and Kokoro talks, both locally. The only thing you sign up for is a free SIP account, which carries the call to your phone.
+Parakeet listens and Kokoro talks, both locally. The only thing you sign up for is a free SIP account, which carries the call to your phone.
 
-<img src="assets/readme/local.webp" width="100%" alt="Four local models: Whisper, Kokoro, WeSpeaker and Silero.">
+<img src="assets/readme/local.webp" width="100%" alt="Four local models: Parakeet, Kokoro, WeSpeaker and Silero.">
 
 ### You decide how often
 
@@ -180,7 +180,7 @@ Without the hooks, Claude can still call you. To remove it, run `claude mcp remo
 
 - **`yap-fc-mcp`** gives Claude five tools: `call_start`, `converse`, `say`, `update`, `call_end`.
 - **The tray app** holds the SIP registration and the speech models. It only listens on `127.0.0.1`, behind a per-install token.
-- **Speech** runs through [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx): Whisper to listen, Kokoro to talk, Silero for voice detection, wespeaker to keep only your voice.
+- **Speech** runs through [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx): Parakeet to listen, Kokoro to talk, Silero for voice detection, wespeaker to keep only your voice.
 
 Pause calls from the window or the tray icon. While paused, Claude leaves a text update instead of ringing. You can also set quiet hours, which do the same on a daily schedule.
 
@@ -213,7 +213,7 @@ Environment knobs: `YAPFC_MODELS` (models folder), `YAPFC_NOTIFY=0` (no desktop 
 **Already shipped**
 
 - [X] Claude calls you over a free SIP account, with Claude Code MCP tools
-- [X] Speech recognition and voice run locally (Whisper, Kokoro)
+- [X] Speech recognition and voice run locally (Parakeet, Kokoro)
 - [X] Barge-in, patient turn-taking, and "one sec" fillers
 - [X] 12 voices with live preview and a pronunciation list
 - [X] HD voice: G.722 at 16 kHz with automatic fallback to normal quality

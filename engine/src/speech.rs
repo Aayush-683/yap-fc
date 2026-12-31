@@ -1,9 +1,9 @@
-//! Local speech: Whisper (STT), Piper-VITS lexicon voice (TTS), Silero VAD, 8k<->16k resampling.
+//! Local speech: Parakeet (STT), Piper-VITS lexicon voice (TTS), Silero VAD, 8k<->16k resampling.
 use anyhow::{anyhow, Result};
 use sherpa_onnx::{
     GenerationConfig, OfflineRecognizer, OfflineRecognizerConfig, OfflineTts, OfflineTtsConfig,
     OfflineTtsKokoroModelConfig, OfflineTtsModelConfig, OfflineTtsVitsModelConfig,
-    OfflineWhisperModelConfig, SpeakerEmbeddingExtractor, SpeakerEmbeddingExtractorConfig,
+    OfflineTransducerModelConfig, SpeakerEmbeddingExtractor, SpeakerEmbeddingExtractorConfig,
     SileroVadModelConfig, VadModelConfig, VoiceActivityDetector,
 };
 use std::path::{Path, PathBuf};
@@ -19,6 +19,21 @@ impl Models {
     fn p(&self, rel: &str) -> String {
         self.dir.join(rel).to_string_lossy().into_owned()
     }
+}
+
+const STT_DIR: &str = "sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8";
+
+/// Writes the hotword list, and the vocabulary sherpa needs to split it into the model's tokens, next to the model.
+fn write_hotwords(dir: &Path) -> std::io::Result<()> {
+    let tokens = std::fs::read_to_string(dir.join("tokens.txt"))?;
+    let vocab: String = tokens
+        .lines()
+        .filter_map(|l| l.rsplit_once(' '))
+        .filter(|(t, _)| *t != "<blk>")
+        .map(|(t, id)| format!("{t}\t-{id}\n"))
+        .collect();
+    std::fs::write(dir.join("bpe.vocab"), vocab)?;
+    std::fs::write(dir.join("hotwords.txt"), include_str!("hotwords.txt"))
 }
 
 pub struct Stt {
@@ -46,23 +61,24 @@ fn too_quiet(samples: &[f32]) -> bool {
 impl Stt {
     pub fn new(m: &Models) -> Result<Self> {
         let mut c = OfflineRecognizerConfig::default();
-        // small.en hears quiet/whispered speech much better; base.en is the fallback
-        // base.en by default (0.5-0.7 s per turn); YAPFC_STT=small picks small.en (1.7-2 s, hears quiet speech better)
-        let small = std::path::Path::new(&m.p("sherpa-onnx-whisper-small.en/small.en-tokens.txt")).exists();
-        let n = if small && std::env::var("YAPFC_STT").is_ok_and(|v| v == "small") { "small.en" } else { "base.en" };
-        c.model_config.whisper = OfflineWhisperModelConfig {
-            encoder: Some(m.p(&format!("sherpa-onnx-whisper-{n}/{n}-encoder.int8.onnx"))),
-            decoder: Some(m.p(&format!("sherpa-onnx-whisper-{n}/{n}-decoder.int8.onnx"))),
-            language: Some("en".into()),
-            task: Some("transcribe".into()),
-            tail_paddings: 0,
-            enable_token_timestamps: false,
-            enable_segment_timestamps: false,
-        };
-        c.model_config.tokens = Some(m.p(&format!("sherpa-onnx-whisper-{n}/{n}-tokens.txt")));
+        let f = |name: &str| Some(m.p(&format!("{STT_DIR}/{name}")));
+        c.model_config.transducer = OfflineTransducerModelConfig { encoder: f("encoder.int8.onnx"), decoder: f("decoder.int8.onnx"), joiner: f("joiner.int8.onnx") };
+        c.model_config.tokens = f("tokens.txt");
+        c.model_config.model_type = Some("nemo_transducer".into());
+        // lean toward dev words ("GitHub", "prod"); if the lists cannot be written, plain decoding still works
+        match write_hotwords(&m.dir.join(STT_DIR)) {
+            Ok(()) => {
+                c.decoding_method = Some("modified_beam_search".into());
+                c.hotwords_file = f("hotwords.txt");
+                c.hotwords_score = 1.5; // at 2.0 a lone "Stop" recording came back empty
+                c.model_config.modeling_unit = Some("bpe".into());
+                c.model_config.bpe_vocab = f("bpe.vocab");
+            }
+            Err(e) => tracing::warn!("dev-word list not used: {e}"),
+        }
         c.model_config.provider = Some("cpu".into());
         c.model_config.num_threads = std::env::var("YAPFC_STT_THREADS").ok().and_then(|t| t.parse().ok()).unwrap_or(8);
-        let rec = OfflineRecognizer::create(&c).ok_or_else(|| anyhow!("whisper load failed"))?;
+        let rec = OfflineRecognizer::create(&c).ok_or_else(|| anyhow!("speech recognition model load failed"))?;
         let spk = SpeakerEmbeddingExtractor::create(&SpeakerEmbeddingExtractorConfig { model: Some(m.p("wespeaker_en_voxceleb_resnet34.onnx")), ..Default::default() });
         Ok(Self { rec, spk, primary: None })
     }

@@ -753,7 +753,7 @@ async fn heard(State(app): State<Arc<App>>, h: HeaderMap) -> Res {
             match slot.as_mut().filter(|c| !c.is_ended()) {
                 Some(call) => {
                     let audio = call.watch();
-                    drop(slot); // transcribe without the call lock: a slow Whisper run must never delay a spoken line
+                    drop(slot); // transcribe without the call lock: a slow transcription must never delay a spoken line
                     if let Some(audio) = audio {
                         let sp = app.speech.clone();
                         let said = tokio::task::spawn_blocking(move || sp.stt.lock().unwrap().transcribe(&audio)).await.unwrap_or_default();

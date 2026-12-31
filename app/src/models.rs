@@ -1,4 +1,4 @@
-//! First-run download of the speech models (about 550 MB) from Hugging Face and GitHub.
+//! First-run download of the speech models (about 500 MB) from Hugging Face and GitHub.
 //! Resumable: a half-finished file is kept as `<name>.part` and continued with a Range request.
 use anyhow::{anyhow, Result};
 use std::fs::OpenOptions;
@@ -12,18 +12,34 @@ pub struct Item {
     pub size: u64,
 }
 
-/// What the default voice (Kokoro v1.0) and the default ears (Whisper base.en, int8) need.
+/// What the default voice (Kokoro v1.0) and the default ears (Parakeet 110M, int8) need.
 const ITEMS: &[Item] = &[
     Item { rel: "silero_vad.onnx", url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx", size: 643_854 },
-    Item { rel: "sherpa-onnx-whisper-base.en/base.en-encoder.int8.onnx", url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base.en/resolve/main/base.en-encoder.int8.onnx", size: 29_120_534 },
-    Item { rel: "sherpa-onnx-whisper-base.en/base.en-decoder.int8.onnx", url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base.en/resolve/main/base.en-decoder.int8.onnx", size: 130_669_978 },
-    Item { rel: "sherpa-onnx-whisper-base.en/base.en-tokens.txt", url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base.en/resolve/main/base.en-tokens.txt", size: 835_554 },
+    // an archive: `rel` is a file inside it, `size` the archive's
+    Item { rel: "sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8/encoder.int8.onnx", url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8.tar.bz2", size: 108_035_095 },
     Item { rel: "wespeaker_en_voxceleb_resnet34.onnx", url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_resnet34.onnx", size: 26_534_404 },
     Item { rel: "kokoro-multi-lang-v1_0/model.onnx", url: "https://huggingface.co/csukuangfj/kokoro-multi-lang-v1_0/resolve/main/model.onnx", size: 325_560_556 },
     Item { rel: "kokoro-multi-lang-v1_0/voices.bin", url: "https://huggingface.co/csukuangfj/kokoro-multi-lang-v1_0/resolve/main/voices.bin", size: 28_200_960 },
     Item { rel: "kokoro-multi-lang-v1_0/tokens.txt", url: "https://huggingface.co/csukuangfj/kokoro-multi-lang-v1_0/resolve/main/tokens.txt", size: 687 },
     Item { rel: "kokoro-multi-lang-v1_0/lexicon-us-en.txt", url: "https://huggingface.co/csukuangfj/kokoro-multi-lang-v1_0/resolve/main/lexicon-us-en.txt", size: 5_956_885 },
 ];
+
+/// Unpacks the archive's one folder, moving it into place only once it is whole. In-process: not every system `tar` reads bzip2.
+fn unpack(dir: &Path, archive: &Path, dest: &Path) -> Result<()> {
+    let folder = dest.parent().unwrap();
+    let tmp = dir.join("unpack.tmp");
+    let _ = std::fs::remove_dir_all(&tmp);
+    let file = std::fs::File::open(archive)?;
+    if let Err(e) = tar::Archive::new(bzip2::read::BzDecoder::new(file)).unpack(&tmp) {
+        let _ = std::fs::remove_file(archive); // damaged: fetch it again next time
+        return Err(anyhow!("could not unpack {}: {e}", archive.display()));
+    }
+    std::fs::remove_file(archive)?; // it sits inside `folder`, so before that is replaced
+    let _ = std::fs::remove_dir_all(folder);
+    std::fs::rename(tmp.join(folder.file_name().unwrap()), folder)?;
+    std::fs::remove_dir_all(&tmp)?;
+    Ok(())
+}
 
 pub fn missing(dir: &Path) -> Vec<&'static Item> {
     ITEMS.iter().filter(|i| std::fs::metadata(dir.join(i.rel)).map_or(true, |m| m.len() == 0)).collect()
@@ -75,7 +91,11 @@ pub fn download(dir: &Path, progress: &dyn Fn(u64, u64)) -> Result<()> {
         if got != it.size {
             return Err(anyhow!("{} came down incomplete ({got} of {} bytes); it will resume next time", it.rel, it.size));
         }
-        std::fs::rename(&part, &dest)?;
+        if it.url.ends_with(".tar.bz2") {
+            unpack(dir, &part, &dest)?;
+        } else {
+            std::fs::rename(&part, &dest)?;
+        }
         done += it.size;
         progress(done, total);
     }

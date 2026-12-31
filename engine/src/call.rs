@@ -50,6 +50,18 @@ fn unfinished(text: &str) -> bool {
     !ended && DANGLING.contains(&last.to_lowercase().as_str())
 }
 
+/// Under 0.8 s the voice check also passes my own laugh or sneeze, so such a cut-in needs a listed word or 3+ real ones.
+fn cuts_in(text: &str) -> bool {
+    const WORDS: &str = "stop wait hold hang pause no nope nah not don't yes yeah yep yup okay ok sure fine done enough quiet shut \
+        cancel skip again repeat sorry actually but hey hello listen excuse claude what why how when where which who sec second \
+        minute moment wrong correct right thanks thank bye go continue next back please ruko bas nahi haan";
+    const NOISE: &str = "ha haha hah heh hehe hm hmm mm ah oh uh um huh";
+    let t = text.to_lowercase();
+    let words = t.split(|c: char| !c.is_alphabetic() && c != '\'').filter(|w| !w.is_empty());
+    let has = |list: &str, w: &str| list.split_whitespace().any(|k| k == w);
+    words.clone().any(|w| has(WORDS, w)) || words.filter(|w| !has(NOISE, w)).count() >= 3
+}
+
 const PICKUP_GRACE: Duration = Duration::from_millis(750); // after the phone answers, before our first word
 const BARGE_WINDOWS: u32 = 12; // 12 x 32 ms of speech over our own voice = barge-in
 // With a saved voice: this many loud windows of the last 12, not a consecutive run. The detector switches on
@@ -74,6 +86,7 @@ struct Candidate {
     voiced: Vec<f32>, // speech only, for the voice check
     quiet: u32,
     next: usize, // check once `voiced` is this long
+    checked: usize, // `voiced` length at the last check: the same audio is never checked twice
     check: Option<std::sync::mpsc::Receiver<bool>>,
 }
 
@@ -85,13 +98,14 @@ struct Barge {
     run: u32,
     verify: bool,
     cand: Option<Candidate>,
+    ending: bool, // under 1 s of our line left: a short "yeah" is an answer, not an interruption to filter
     early: Vec<f32>, // what they said while our line was still rendering: never triggers, never dropped
     heard: Vec<f32>, // everything the detector was fed, for the YAPFC_DUMP=1 recording
 }
 
 impl Barge {
     fn new(m: &Models, verify: bool) -> Result<Self> {
-        Ok(Self { vad: new_vad(m)?, buf: Vec::new(), hist: VecDeque::new(), run: 0, verify, cand: None, early: Vec::new(), heard: Vec::new() })
+        Ok(Self { vad: new_vad(m)?, buf: Vec::new(), hist: VecDeque::new(), run: 0, verify, cand: None, ending: false, early: Vec::new(), heard: Vec::new() })
     }
 
     /// Takes one 512-sample window; returns the audio so far once the user has talked over us.
@@ -113,7 +127,7 @@ impl Barge {
                 return Some(audio);
             }
             let voiced = audio[audio.len().saturating_sub(512 * n)..].to_vec();
-            self.cand = Some(Candidate { audio, voiced, quiet: 0, next: BARGE_CHECK_FIRST, check: None });
+            self.cand = Some(Candidate { audio, voiced, quiet: 0, next: BARGE_CHECK_FIRST, checked: 0, check: None });
             return None;
         };
         c.audio.extend_from_slice(&w);
@@ -129,21 +143,38 @@ impl Barge {
             // not them (or not yet sure): wait for more speech, then give up on this stretch
             Some(false) => {
                 c.check = None;
-                if c.quiet >= BARGE_GAP || c.next >= BARGE_CHECK_LAST {
-                    (self.cand, self.run) = (None, 0);
-                    self.hist.clear(); // or the same loud windows fire again at once
-                    return None;
+                if c.checked >= c.next {
+                    if c.next >= BARGE_CHECK_LAST {
+                        (self.cand, self.run) = (None, 0);
+                        self.hist.clear(); // or the same loud windows fire again at once
+                        return None;
+                    }
+                    c.next += BARGE_CHECK_STEP;
                 }
-                c.next += BARGE_CHECK_STEP;
             }
             None => {}
         }
-        if c.check.is_none() && (c.voiced.len() >= c.next || c.quiet == BARGE_GAP / 2 || c.quiet >= BARGE_GAP) {
+        if c.check.is_none() && c.quiet >= BARGE_GAP && c.voiced.len() == c.checked {
+            (self.cand, self.run) = (None, 0);
+            self.hist.clear();
+            return None;
+        }
+        if c.check.is_none() && c.voiced.len() > c.checked && (c.voiced.len() >= c.next || c.quiet == BARGE_GAP / 2 || c.quiet >= BARGE_GAP) {
+            c.checked = c.voiced.len();
             let (tx, rx) = std::sync::mpsc::channel();
-            let (sp, audio) = (speaker.clone(), c.voiced.clone());
+            let (sp, audio, said, ending) = (speaker.clone(), c.voiced.clone(), c.audio.clone(), self.ending);
             let min = if audio.len() < BARGE_CHECK_FIRST { BARGE_SPK_MIN_SHORT } else { BARGE_SPK_MIN };
-            // off the audio loop: the model is slow and Whisper may be holding the lock
-            tokio::task::spawn_blocking(move || tx.send(sp.stt.lock().unwrap().is_primary(&audio, min)));
+            // off the audio loop: the model is slow and the STT may be holding the lock
+            tokio::task::spawn_blocking(move || {
+                let stt = sp.stt.lock().unwrap();
+                let mut ok = stt.is_primary(&audio, min);
+                if ok && !ending && audio.len() < BARGE_CHECK_FIRST {
+                    let text = stt.transcribe_as(&said, true);
+                    ok = cuts_in(&text);
+                    info!("short cut-in {text:?}: {}", if ok { "stopping" } else { "ignored" });
+                }
+                tx.send(ok)
+            });
             c.check = Some(rx);
         }
         None
@@ -606,7 +637,7 @@ impl Call {
     }
 
     /// Background listening while the agent works: once the user has spoken and paused, hands back their audio.
-    /// Cheap and sync, so the caller can transcribe it after releasing the call lock (Whisper must never stall a line).
+    /// Cheap and sync, so the caller can transcribe it after releasing the call lock (speech recognition must never stall a line).
     pub fn watch(&mut self) -> Option<Vec<f32>> {
         while let Ok(f) = self.inbound.try_recv() {
             self.watch_buf.extend(f);
@@ -642,7 +673,7 @@ impl Call {
     /// Speaks `text` (blocking until it has been played). The user can talk over it
     /// (barge-in, `self.interrupted`); `YAPFC_BARGE_IN=0` mutes the mic instead (half-duplex).
     pub async fn say(&mut self, text: &str) -> Result<()> {
-        // a busy lock means Whisper is running: assume enrolled, the check itself passes everyone if not
+        // a busy lock means speech recognition is running: assume enrolled, the check itself passes everyone if not
         let verify = self.speech.stt.try_lock().map_or(true, |s| s.has_primary());
         let mut barge = if self.no_barge || std::env::var("YAPFC_BARGE_IN").as_deref() == Ok("0") { None } else { Some(Barge::new(&self.speech.models, verify)?) };
         self.muted.store(barge.is_none(), SeqCst);
@@ -737,6 +768,7 @@ impl Call {
         while !self.interrupted && !self.out.lock().unwrap().is_empty() && !self.is_ended() {
             tokio::time::sleep(Duration::from_millis(20)).await;
             if let Some(b) = barge.as_mut() {
+                b.ending = self.out.lock().unwrap().len() < 50; // 20 ms frames
                 self.interrupted = self.poll_barge_after(b, grace_until);
             }
         }
@@ -1088,6 +1120,12 @@ fn split_sentences(text: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn short_cut_ins_need_a_word() {
+        assert!(super::cuts_in("Stop.") && super::cuts_in("Yeah.") && super::cuts_in("send it today"));
+        assert!(!super::cuts_in("*sigh*") && !super::cuts_in("Cryer") && !super::cuts_in("I know") && !super::cuts_in("Ha ha ha!"));
+    }
+
     use super::join_chunks;
     #[tokio::test]
     async fn chunks_join_in_order_and_blank_ones_vanish() {
