@@ -53,6 +53,10 @@ Parakeet listens and Kokoro talks, both locally. The only thing you sign up for 
 
 <img src="assets/readme/local.webp" width="100%" alt="Four local models: Parakeet, Kokoro, WeSpeaker and Silero.">
 
+### It won't ring mid-meeting
+
+When another app is using your mic, a Google Meet or a Zoom call for example, Claude leaves a text instead of calling. Muted still counts. Switch it off any time.
+
 ### You decide how often
 
 Get a call for everything, only for questions, or only when a long job ends. Quiet hours turn calls into texts. Pick from 12 voices.
