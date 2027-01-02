@@ -32,6 +32,7 @@ pub struct App {
     pub paused: AtomicBool,    // the tray's Pause: no new calls while set
     pub quiet: AtomicBool,     // inside the user's quiet hours, set by the tray app
     pub perm_call: AtomicBool, // the "call me for permissions" setting: the PermissionRequest hook may ring
+    pub meeting_hold: AtomicBool, // the "hold calls during meetings" setting: no ring while the mic is in use
     pub policy: std::sync::RwLock<String>, // how often Claude may call: balanced | all | questions | long | updates
     pub wire: std::sync::RwLock<Option<crate::codec::Wire>>, // codec of the latest call
     pub update: std::sync::RwLock<Option<String>>, // version waiting to install, set by the tray app
@@ -63,7 +64,7 @@ impl App {
     }
 
     pub fn new(cfg: SipConfig, speech: Arc<Speech>, token: String) -> Arc<Self> {
-        let app = Arc::new(Self { cfg: std::sync::RwLock::new(cfg), speech, token, call: Mutex::new(None), gen: AtomicU64::new(0), polls: Default::default(), owner: Default::default(), cur_call: AtomicU64::new(0), timed_out: AtomicBool::new(false), paused: AtomicBool::new(false), quiet: AtomicBool::new(false), perm_call: AtomicBool::new(true), policy: std::sync::RwLock::new("balanced".into()), wire: Default::default(), update: Default::default(), installer: Default::default(), notifier: Default::default(), on_call: Default::default(), fillers: Default::default(), acked: AtomicBool::new(false), last_loss: Default::default(), pending: Default::default(), owner_pid: Default::default(), perm_anc: Default::default(), perm_ask: Default::default(), perm_yes: AtomicBool::new(false), perm_conv: AtomicBool::new(false) });
+        let app = Arc::new(Self { cfg: std::sync::RwLock::new(cfg), speech, token, call: Mutex::new(None), gen: AtomicU64::new(0), polls: Default::default(), owner: Default::default(), cur_call: AtomicU64::new(0), timed_out: AtomicBool::new(false), paused: AtomicBool::new(false), quiet: AtomicBool::new(false), perm_call: AtomicBool::new(true), meeting_hold: AtomicBool::new(true), policy: std::sync::RwLock::new("balanced".into()), wire: Default::default(), update: Default::default(), installer: Default::default(), notifier: Default::default(), on_call: Default::default(), fillers: Default::default(), acked: AtomicBool::new(false), last_loss: Default::default(), pending: Default::default(), owner_pid: Default::default(), perm_anc: Default::default(), perm_ask: Default::default(), perm_yes: AtomicBool::new(false), perm_conv: AtomicBool::new(false) });
         let a = app.clone();
         std::thread::spawn(move || {
             render_fillers(&a);
@@ -522,6 +523,10 @@ async fn call_start(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req
     if !policy_allows(&policy, &r.kind) {
         return Ok(format!("[SKIPPED] the user's call setting ({policy}) does not allow a {} call. Do not ring: leave it as text in chat.", r.kind));
     }
+    // not during our own call: a softphone on this computer holds the mic then
+    if app.meeting_hold.load(SeqCst) && !app.in_call() && crate::mic::in_use() {
+        return Ok("[IN A MEETING] the user's microphone is in use, so they are probably on a meeting or another call. Do not ring: leave your update as text in chat, or try call_start again later.".into());
+    }
     let sess = session(&h);
     // one phone line: while another session is on a call, this one waits (checked first, so it never sets up a listener for nothing)
     {
@@ -871,7 +876,7 @@ fn owned_call(app: &App, anc: &[u32]) -> bool {
 }
 
 /// The PermissionRequest hook's call: asks the user about a tool approval and returns `allow`, `deny`, `ask`
-/// ("ask" = leave it to the normal terminal prompt: setting off, paused, quiet hours, busy line, no answer) or
+/// ("ask" = leave it to the normal terminal prompt: setting off, paused, quiet hours, mic in use, busy line, no answer) or
 /// `deny\n<what they said>`: they answered with something other than a plain yes/no, so the line stays open and
 /// the agent talks to them with converse (or hangs up with call_end).
 async fn permission(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req>) -> Res {
@@ -886,6 +891,9 @@ async fn permission(State(app): State<Arc<App>>, h: HeaderMap, Json(r): Json<Req
     let anc: Vec<u32> = h.get("x-yapfc-anc").and_then(|v| v.to_str().ok()).unwrap_or("").split(',').filter_map(|s| s.trim().parse().ok()).collect();
     let reuse = app.in_call(); // the agent already has the user on the line: ask over it instead of dialling
     if reuse && !owned_call(&app, &anc) {
+        return Ok("ask".into());
+    }
+    if app.meeting_hold.load(SeqCst) && !reuse && crate::mic::in_use() {
         return Ok("ask".into());
     }
     let said = if reuse {

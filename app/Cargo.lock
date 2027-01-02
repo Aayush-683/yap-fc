@@ -7206,6 +7206,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ureq",
+ "windows 0.57.0",
 ]
 
 [[package]]

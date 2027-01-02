@@ -50,6 +50,7 @@ struct Settings {
     pronunciations: String,
     call_policy: String, // balanced | all | questions | long | updates
     perm_call: bool,     // phone me when Claude Code is stuck on a permission prompt
+    meeting_hold: bool,  // no calls while another app is using the mic (a meeting or a call)
     only_my_voice: bool, // ignore other people's voices once the user has enrolled theirs
     count_me: bool,      // anonymous install + call counter on the author's site
     quiet_hours: bool,   // no calls between quiet_from and quiet_to (local time, may cross midnight)
@@ -73,6 +74,7 @@ impl Default for Settings {
             pronunciations: String::new(),
             call_policy: "balanced".into(),
             perm_call: true,
+            meeting_hold: true,
             only_my_voice: true,
             count_me: true,
             quiet_hours: false,
@@ -212,6 +214,7 @@ fn apply(sh: &Shared, s: &Settings) {
         app.speech.stt.lock().unwrap().set_primary(if s.only_my_voice { load_voiceprint() } else { None });
         *app.policy.write().unwrap() = s.call_policy.clone();
         app.perm_call.store(s.perm_call, SeqCst);
+        app.meeting_hold.store(s.meeting_hold, SeqCst);
         if let Some(c) = sip_cfg(s) {
             *app.cfg.write().unwrap() = c;
         }

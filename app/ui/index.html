@@ -469,6 +469,10 @@
       <input type="checkbox" id="perm_call"><span class="track"></span>
     </label>
     <label class="toggle">
+      <span class="txt"><b>Hold calls during meetings</b><small>While any app is using your microphone, Claude leaves a text instead of ringing.</small></span>
+      <input type="checkbox" id="meeting_hold"><span class="track"></span>
+    </label>
+    <label class="toggle">
       <span class="txt"><b>Quiet hours</b><small>No calls in this window. Claude leaves a text instead.</small></span>
       <input type="checkbox" id="quiet_hours"><span class="track"></span>
     </label>
@@ -535,11 +539,11 @@
 <script>
 // opened in a plain browser (design preview): fake backend. Add ?login to see the sign-in screen.
 const invoke = window.__TAURI__ ? window.__TAURI__.core.invoke : async (c) => ({
-  get_settings: { settings: { user: "your-username", domain: "sip.linphone.org", callee: "", display_name: "Claude", voice: 18, wide: true, barge_in: true, soft: true, autostart: true, models_dir: "", pronunciations: "", call_policy: "balanced", quiet_hours: false, quiet_from: "22:00", quiet_to: "08:00", perm_call: true, only_my_voice: true }, enrolled: false, has_password: !location.search.includes("login"), connected: location.search.includes("connected"), version: "0.1.0", status: "Ready. Claude can call you.", voices: [["am_puck (default, playful)", 18], ["am_adam", 11], ["am_echo", 12], ["am_eric", 13], ["am_fenrir", 14], ["am_liam", 15], ["am_michael", 16], ["am_onyx", 17], ["af_heart", 3], ["af_bella", 2], ["bm_daniel", 24], ["bm_george", 26]] },
+  get_settings: { settings: { user: "your-username", domain: "sip.linphone.org", callee: "", display_name: "Claude", voice: 18, wide: true, barge_in: true, soft: true, autostart: true, models_dir: "", pronunciations: "", call_policy: "balanced", quiet_hours: false, quiet_from: "22:00", quiet_to: "08:00", perm_call: true, meeting_hold: true, only_my_voice: true }, enrolled: false, has_password: !location.search.includes("login"), connected: location.search.includes("connected"), version: "0.1.0", status: "Ready. Claude can call you.", voices: [["am_puck (default, playful)", 18], ["am_adam", 11], ["am_echo", 12], ["am_eric", 13], ["am_fenrir", 14], ["am_liam", 15], ["am_michael", 16], ["am_onyx", 17], ["af_heart", 3], ["af_bella", 2], ["bm_daniel", 24], ["bm_george", 26]] },
 }[c] ?? null);
 const $ = (id) => document.getElementById(id);
 const textIds = ["user", "domain", "callee", "display_name", "models_dir", "pronunciations", "quiet_from", "quiet_to"];
-const boolIds = ["wide", "barge_in", "soft", "autostart", "only_my_voice", "count_me", "perm_call", "quiet_hours"];
+const boolIds = ["wide", "barge_in", "soft", "autostart", "only_my_voice", "count_me", "perm_call", "meeting_hold", "quiet_hours"];
 let loaded = false, routed = false, hasPw = false, calling = false;
 let voices = [], playing = 0, waiting = 0, enrolled = false;
 
